@@ -34,6 +34,7 @@ export default function LoginPage() {
   const { user, loading: authLoading, signIn, error, clearError, isMockMode } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [mostrarPassword, setMostrarPassword] = useState(false)
   const [loading, setLoading] = useState(false)
 
   // Arranca en false (igual en servidor y cliente) y sólo pasa a true
@@ -178,9 +179,26 @@ export default function LoginPage() {
               required autoComplete="email"
             />
             <Input
-              label="Contraseña" type="password" placeholder="••••••••"
-              value={password} onChange={(e) => setPassword(e.target.value)}
-              required autoComplete="current-password"
+              label="Contraseña"
+              type={mostrarPassword ? 'text' : 'password'}
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              autoComplete="current-password"
+              endAdornment={
+                <button
+                  type="button"
+                  onClick={() => setMostrarPassword((v) => !v)}
+                  className="p-1 rounded-lg text-[var(--color-on-surface-variant)]/60 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                  aria-label={mostrarPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                  tabIndex={-1}
+                >
+                  <span className="material-symbols-outlined text-[20px]">
+                    {mostrarPassword ? 'visibility_off' : 'visibility'}
+                  </span>
+                </button>
+              }
             />
 
             {error && (

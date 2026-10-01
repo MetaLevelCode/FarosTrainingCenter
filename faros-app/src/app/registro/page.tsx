@@ -109,6 +109,8 @@ export default function RegistroPage() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmar, setConfirmar] = useState('')
+  const [mostrarPassword, setMostrarPassword] = useState(false)
+  const [mostrarConfirmar, setMostrarConfirmar] = useState(false)
 
   // Foto de perfil (opcional) — se sube después de crear la cuenta.
   const fotoInputRef = useRef<HTMLInputElement>(null)
@@ -211,7 +213,7 @@ export default function RegistroPage() {
             <FarosWordmark />
           </Link>
           <Link
-            href="/login"
+            href={hasPendingPlan ? '/login?next=/dashboard/planes' : '/login'}
             className="label-caps text-[10px] text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] transition-colors"
           >
             Ya tengo cuenta
@@ -354,13 +356,53 @@ export default function RegistroPage() {
               <FieldError msg={errores.email} />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <Input label="Contraseña *" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" autoComplete="new-password" />
+                <Input
+                  label="Contraseña *"
+                  type={mostrarPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  endAdornment={
+                    <button
+                      type="button"
+                      onClick={() => setMostrarPassword((v) => !v)}
+                      className="p-1 rounded-lg text-[var(--color-on-surface-variant)]/60 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                      aria-label={mostrarPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                      tabIndex={-1}
+                    >
+                      <span className="material-symbols-outlined text-[19px]">
+                        {mostrarPassword ? 'visibility_off' : 'visibility'}
+                      </span>
+                    </button>
+                  }
+                />
                 <FieldError msg={errores.password} />
               </div>
               <div>
-                <Input label="Confirmar contraseña *" type="password" value={confirmar} onChange={(e) => setConfirmar(e.target.value)} placeholder="••••••••" autoComplete="new-password" />
+                <Input
+                  label="Confirmar contraseña *"
+                  type={mostrarConfirmar ? 'text' : 'password'}
+                  value={confirmar}
+                  onChange={(e) => setConfirmar(e.target.value)}
+                  placeholder="••••••••"
+                  autoComplete="new-password"
+                  endAdornment={
+                    <button
+                      type="button"
+                      onClick={() => setMostrarConfirmar((v) => !v)}
+                      className="p-1 rounded-lg text-[var(--color-on-surface-variant)]/60 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                      aria-label={mostrarConfirmar ? 'Ocultar contraseña' : 'Ver contraseña'}
+                      tabIndex={-1}
+                    >
+                      <span className="material-symbols-outlined text-[19px]">
+                        {mostrarConfirmar ? 'visibility_off' : 'visibility'}
+                      </span>
+                    </button>
+                  }
+                />
                 <FieldError msg={errores.confirmar} />
               </div>
             </div>

@@ -149,7 +149,7 @@ export default function LandingPage() {
                     Iniciar Sesión
                   </Link>
                   <Link
-                    href="/login"
+                    href="/dashboard/planes"
                     className="label-caps text-[11px] px-6 py-3 bg-[var(--color-primary-fixed)] text-black rounded-xl font-black hover:shadow-[0_0_25px_rgba(230,255,0,0.5)] active:scale-[0.97] transition-[box-shadow,transform] duration-300"
                   >
                     Comenzar
@@ -234,7 +234,7 @@ export default function LandingPage() {
               Cada gran resultado comienza con una decisión. Hoy puede ser la tuya.
             </p>
             <Link
-              href={homeHref}
+              href={user ? homeHref : '/dashboard/planes'}
               className="mt-2 label-caps text-[12px] bg-[var(--color-primary-fixed)] text-black font-black px-10 py-5 rounded-2xl hover:shadow-[0_0_35px_rgba(230,255,0,0.5)] active:scale-[0.97] transition-[box-shadow,transform] duration-300"
             >
               Comenzar Ahora

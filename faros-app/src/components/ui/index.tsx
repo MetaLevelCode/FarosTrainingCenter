@@ -98,10 +98,11 @@ export function Badge({ children, variant = 'default', className = '' }: {
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string
   error?: string
+  endAdornment?: ReactNode
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { label, error, id: idProp, className = '', ...props }, ref,
+  { label, error, endAdornment, id: idProp, className = '', ...props }, ref,
 ) {
   const autoId = useId()
   const id = idProp ?? autoId
@@ -110,18 +111,26 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       {label && (
         <label htmlFor={id} className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">{label}</label>
       )}
-      <input
-        ref={ref}
-        id={id}
-        className={`
-          w-full bg-[rgba(255,255,255,0.04)] border border-white/20 rounded-2xl px-6 py-4
-          text-[var(--color-on-surface)] placeholder:text-[var(--color-on-surface-variant)]/40
-          focus:border-[rgba(230,255,0,0.6)] focus:bg-[rgba(255,255,255,0.08)] focus:outline-none
-          transition-colors duration-300
-          ${error ? 'border-[var(--color-danger-crimson)]' : ''} ${className}
-        `}
-        {...props}
-      />
+      <div className="relative w-full">
+        <input
+          ref={ref}
+          id={id}
+          className={`
+            w-full bg-[rgba(255,255,255,0.04)] border border-white/20 rounded-2xl px-6 py-4
+            text-[var(--color-on-surface)] placeholder:text-[var(--color-on-surface-variant)]/40
+            focus:border-[rgba(230,255,0,0.6)] focus:bg-[rgba(255,255,255,0.08)] focus:outline-none
+            transition-colors duration-300
+            ${endAdornment ? 'pr-14' : ''}
+            ${error ? 'border-[var(--color-danger-crimson)]' : ''} ${className}
+          `}
+          {...props}
+        />
+        {endAdornment && (
+          <div className="absolute right-4 top-1/2 -translate-y-1/2 flex items-center justify-center text-[var(--color-on-surface-variant)]">
+            {endAdornment}
+          </div>
+        )}
+      </div>
       {error && <p className="text-[11px] text-[var(--color-danger-crimson)]">{error}</p>}
     </div>
   )

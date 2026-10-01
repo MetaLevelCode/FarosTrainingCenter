@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { motion } from 'motion/react'
 import { useAuth } from '@/contexts/AuthContext'
 import { FarosWordmark, Spinner, Button, Input } from '@/components/ui'
@@ -199,6 +200,7 @@ const PENDIENTE_UNIRSE_KEY = 'faros-plan-pendiente-codigo'
 const PENDIENTE_UNIRSE_NINOS_KEY = 'faros-plan-pendiente-codigo-ninos'
 
 export default function PlanesFlowPage() {
+  const router = useRouter()
   // Abierto a invitados: cualquiera puede armar su plan; al final se
   // pide cuenta/sesión sólo para enviarlo (sin perder el progreso).
   const { user, loading } = useAuth()
@@ -226,6 +228,8 @@ export default function PlanesFlowPage() {
   // Sin comprobante → ir al upload. Con comprobante → pantalla "en revisión".
   const [checkingPendiente, setCheckingPendiente] = useState(true)
   const [txPendienteId, setTxPendienteId] = useState<string | null>(null)
+  const [txPendienteMonto, setTxPendienteMonto] = useState<number | null>(null)
+  const [txPendienteNombrePlan, setTxPendienteNombrePlan] = useState<string | null>(null)
   const [txEnRevision, setTxEnRevision] = useState(false)
   const [suscripcionDetalle, setSuscripcionDetalle] = useState<Suscripcion | null>(null)
   // Catálogo dinámico desde Firestore (sedes/grupos/tarifas). Si no hay
@@ -311,6 +315,8 @@ export default function PlanesFlowPage() {
             setTxEnRevision(true)
           } else {
             setTxPendienteId(pendiente.id)
+            setTxPendienteMonto(pendiente.monto ?? null)
+            setTxPendienteNombrePlan(pendiente.nombre_plan ?? null)
           }
         }
       })
@@ -431,7 +437,7 @@ export default function PlanesFlowPage() {
   async function solicitar() {
     if (!user) {
       try { localStorage.setItem(PENDIENTE_KEY, JSON.stringify(sel)) } catch {}
-      setNecesitaCuenta(true)
+      router.push('/registro')
       return
     }
 
@@ -483,7 +489,7 @@ export default function PlanesFlowPage() {
         localStorage.setItem(PENDIENTE_UNIRSE_KEY, codigo)
         if (sel.tipo === 'vacaciones') localStorage.setItem(PENDIENTE_UNIRSE_NINOS_KEY, String(ninosUnirse))
       } catch {}
-      setNecesitaCuenta(true)
+      router.push('/registro')
       return
     }
 
@@ -838,6 +844,8 @@ export default function PlanesFlowPage() {
               transaccionId={txPendienteId}
               uid={user!.uid}
               nombreUsuario={displayName(user!)}
+              monto={txPendienteMonto ?? undefined}
+              nombrePlan={txPendienteNombrePlan ?? undefined}
               onSubido={(url) => { setComprobanteUrl(url); setTxPendienteId(null) }}
             />
           </div>
@@ -1328,11 +1336,11 @@ export default function PlanesFlowPage() {
                   <p className="label-caps text-[9px] text-[var(--color-primary-fixed)] mb-8">Tu progreso no se pierde</p>
 
                   <div className="flex flex-col sm:flex-row gap-3 w-full max-w-sm">
-                    <Link href="/login?next=/dashboard/planes" className="flex-1">
-                      <Button fullWidth size="lg">Iniciar sesión</Button>
+                    <Link href="/registro" className="flex-1">
+                      <Button fullWidth size="lg">Crear cuenta</Button>
                     </Link>
                     <Link href="/login?next=/dashboard/planes" className="flex-1">
-                      <Button fullWidth size="lg" variant="outline">Crear cuenta</Button>
+                      <Button fullWidth size="lg" variant="outline">Iniciar sesión</Button>
                     </Link>
                   </div>
                   <button
@@ -1361,6 +1369,8 @@ export default function PlanesFlowPage() {
                     transaccionId={transaccionId}
                     uid={user!.uid}
                     nombreUsuario={displayName(user!)}
+                    monto={precio.disponible ? precio.total : undefined}
+                    nombrePlan={resumen.titulo}
                     onSubido={(url) => setComprobanteUrl(url)}
                   />
                 </div>
