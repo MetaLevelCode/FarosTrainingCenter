@@ -177,6 +177,8 @@ export async function aprobarTransaccion(
   let selAprobada: import('./planes').SeleccionPlan | undefined
   let usuarioIdAprobado = ''
   let fechaVencimientoNueva = 0
+  let solicitudIdVinculada: string | null = null
+  let suscripcionIdNueva = ''
 
   await runTransaction(db, async (tx) => {
     const txRef = doc(db, 'transacciones', transaccionId)
@@ -417,18 +419,20 @@ export async function aprobarTransaccion(
     selAprobada = sel
     usuarioIdAprobado = t.usuarioId
     fechaVencimientoNueva = fechaVencimiento
+    solicitudIdVinculada = t.solicitudId ?? null
+    suscripcionIdNueva = suscRef.id
   })
 
-  // Renovación de clase personalizada: si el alumno ya tenía una franja
-  // ACEPTADA, extender las clases generadas hasta la nueva fecha de
-  // vencimiento — sin esto, un plan personal renovado se queda sin
-  // clases futuras pese a que el alumno ya pagó. Deliberadamente NO va
-  // dentro de la transacción de arriba (el SDK de cliente no permite
-  // queries dentro de una transacción, solo lecturas por referencia) y
-  // es best-effort: si falla, la aprobación del pago YA se hizo y no se
-  // revierte — el alumno no puede perder su plan por un choque de
-  // agenda que hay que resolver a mano.
-  if (selAprobada?.tipo === 'personal') {
+  // Si la transacción proviene de una solicitud personalizada con horario ya
+  // aceptado por el profesor, generar las clases reales ahora que el pago está aprobado.
+  if (solicitudIdVinculada) {
+    activarClasesDeSolicitud(solicitudIdVinculada, suscripcionIdNueva, fechaVencimientoNueva).catch((err) => {
+      console.error('[aprobarTransaccion] no se pudo activar clases de solicitud personalizada', err)
+    })
+  } else if (selAprobada?.tipo === 'personal') {
+    // Renovación de clase personalizada: si el alumno ya tenía una franja
+    // ACEPTADA, extender las clases generadas hasta la nueva fecha de
+    // vencimiento.
     extenderClasesPersonalizadas(usuarioIdAprobado, fechaVencimientoNueva).catch((err) => {
       console.error('[aprobarTransaccion] no se pudo extender clases personalizadas', err)
     })
@@ -524,6 +528,94 @@ async function extenderClasesPersonalizadas(alumnoId: string, hastaTs: number): 
     clasesGeneradas: [...(sol.clasesGeneradas ?? []), ...nuevosIds],
     rangoGeneradoHasta: hastaTs,
   })
+  await batch.commit()
+}
+
+async function activarClasesDeSolicitud(solicitudId: string, suscripcionId: string, hastaTs: number): Promise<void> {
+  const [{ db }, { collection, getDoc, doc, writeBatch }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  const { ocurrenciasSemanales, normalizarFranjas } = await import('./recurrencia')
+
+  const solRef = doc(db, 'solicitudes_personalizadas', solicitudId)
+  const solSnap = await getDoc(solRef)
+  if (!solSnap.exists()) return
+  const sol = solSnap.data()
+  if (sol.estado !== 'horario_aceptado') return
+
+  let estudiantesInscritos = [sol.alumnoId]
+  let cupoMaximo = sol.personas ?? 1
+  if (sol.grupoId) {
+    const grupoSnap = await getDoc(doc(db, 'grupos_personalizados', sol.grupoId))
+    if (grupoSnap.exists()) {
+      const grupo = grupoSnap.data()
+      estudiantesInscritos = (grupo.miembros ?? []).map((m: { uid: string }) => m.uid)
+      cupoMaximo = grupo.personasMax ?? cupoMaximo
+    }
+  }
+
+  const franjas = normalizarFranjas(sol)
+  if (franjas.length === 0) return
+
+  const ahora = Date.now()
+  const desde = new Date(ahora)
+  if (desde.getTime() >= hastaTs) return
+
+  const batch = writeBatch(db)
+  const nuevosIds: string[] = []
+  const nombreClase = `Personalizada — ${sol.nombreAlumno ?? 'Alumno'}`
+
+  for (const f of franjas) {
+    const ocurrencias = ocurrenciasSemanales(f.dow, f.horaInicio, f.horaFin, desde, hastaTs)
+    for (const oc of ocurrencias) {
+      const claseRef = doc(collection(db, 'clases'))
+      batch.set(claseRef, {
+        claseId: claseRef.id,
+        catalogo_codigo: 'personalizada',
+        nombre_clase: nombreClase,
+        instructor_id: sol.profesorId,
+        sede: '',
+        direccion: sol.direccion ?? null,
+        fecha_hora_inicio: oc.inicio,
+        fecha_hora_fin: oc.fin,
+        cupo_maximo: cupoMaximo,
+        estudiantes_inscritos: estudiantesInscritos,
+        estado: 'programada',
+        creadoEn: ahora,
+        actualizadoEn: ahora,
+      })
+      nuevosIds.push(claseRef.id)
+    }
+  }
+
+  batch.update(solRef, {
+    estado: 'aceptada',
+    suscripcionId,
+    clasesGeneradas: nuevosIds,
+    rangoGeneradoHasta: hastaTs,
+  })
+
+  // Canal de mensajería del grupo
+  const { canalGrupo } = await import('./mensajes')
+  const canalRef = doc(db, 'mensajes', canalGrupo(nombreClase))
+  batch.set(canalRef, {
+    tipo: 'grupo',
+    nombre: nombreClase,
+    participantes: [...estudiantesInscritos, sol.profesorId],
+    actualizadoEn: ahora,
+  }, { merge: true })
+
+  // Notificar al profesor
+  const notifRef = doc(collection(db, 'notificaciones'))
+  batch.set(notifRef, notifPayload({
+    destinatarioId: sol.profesorId,
+    tipo: 'plan_aprobado',
+    titulo: 'Alumno confirmado',
+    mensaje: `El pago de ${sol.nombreAlumno ?? 'un alumno'} fue aprobado. Las clases ya están en tu calendario.`,
+    enlace: '/portal',
+    actorId: sol.alumnoId,
+  }))
+
   await batch.commit()
 }
 

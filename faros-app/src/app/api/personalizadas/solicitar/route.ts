@@ -18,10 +18,12 @@ import { getAdminAuth, getAdminDb } from '@/lib/admin'
 import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { log } from '@/lib/logger'
 import {
-  DURACION_PERSONALIZADA_MIN, sumarMinutos, franjaContenida, haySolape, dowColombia, horaColombia,
+  DURACION_PERSONALIZADA_MIN, sumarMinutos, franjaContenida, haySolape, dowColombia, horaColombia, normalizarFranjas,
 } from '@/lib/recurrencia'
 import { notifPayload } from '@/lib/notificaciones'
 import { suscripcionPersonal } from '@/lib/types'
+import { calcularPrecio, resumenPlan, TARIFAS_FALLBACK, type SeleccionPlan } from '@/lib/planes'
+import type { Tarifas } from '@/lib/types'
 
 export const runtime = 'nodejs'
 
@@ -60,16 +62,14 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => null) as {
       profesorId?: string; franjas?: FranjaBody[]
       direccion?: string; mensaje?: string; suscripcionId?: string
+      seleccion?: SeleccionPlan
     } | null
     const profesorId = body?.profesorId
     const franjas = body?.franjas
     const direccion = body?.direccion?.trim().slice(0, 300)
     const mensaje = body?.mensaje?.trim().slice(0, 500) || null
-    // De cuál de las (potencialmente varias) entradas tipo:'personal' del
-    // alumno es esta solicitud — ej. natación personalizada vs actividad
-    // física. Si no se manda (alumno con un solo plan personal), se
-    // resuelve más abajo con suscripcionPersonal() sin selector.
     const suscripcionIdBody = body?.suscripcionId
+    const seleccion = body?.seleccion
 
     if (!profesorId || !Array.isArray(franjas) || franjas.length === 0 || franjas.length > 3
       || !franjas.every(franjaValida)) {
@@ -122,12 +122,8 @@ export async function POST(req: NextRequest) {
       if (alumno.rol !== 'estudiante') return { error: 'Solo estudiantes pueden solicitar clases personalizadas', status: 403 }
       if (alumno.activo === false) return { error: 'Tu cuenta está suspendida', status: 403 }
 
-      // El alumno puede tener VARIAS entradas tipo:'personal' a la vez
-      // (ej. natación personalizada + actividad física) — si mandó
-      // suscripcionId (selector en la UI cuando hay más de una), se usa
-      // esa puntual; si no, se cae a la única disponible (compat con
-      // alumnos con un solo plan personal, y con usuarios que aún no
-      // pasaron por la migración a suscripcionesActivas).
+      // Resolver plan: puede ser un plan personal ACTIVO existente (renovación),
+      // o una solicitud previa al pago pasando `seleccion`.
       const mapaAlumno = {
         suscripcionesActivas: alumno.suscripcionesActivas
           ?? (alumno.suscripcionActiva?.suscripcionId ? { [alumno.suscripcionActiva.suscripcionId]: alumno.suscripcionActiva } : {}),
@@ -135,17 +131,44 @@ export async function POST(req: NextRequest) {
       const susc = suscripcionIdBody
         ? mapaAlumno.suscripcionesActivas[suscripcionIdBody]
         : suscripcionPersonal(mapaAlumno)
-      if (!susc || susc.tipo !== 'personal' || susc.estado !== 'activa' || susc.fechaVencimiento <= Date.now()) {
-        return { error: 'Necesitas un plan personalizado activo para solicitar una clase', status: 403 }
-      }
-      // Modalidades grupales (pareja/familia/reducido): solo quien compró
-      // el plan (jefe del grupo) elige la franja — los demás miembros
-      // quedan inscritos automáticamente cuando el profesor acepte.
-      if (susc.grupoId && !susc.esJefeGrupo) {
-        return { error: 'Solo quien adquirió el plan puede elegir el horario del grupo', status: 403 }
+
+      const tieneSuscActiva = !!(susc && susc.tipo === 'personal' && susc.estado === 'activa' && susc.fechaVencimiento > Date.now())
+
+      let franjasRequeridas = 1
+      let personas = 1
+      let nombrePlan = 'Plan personalizado'
+      let monto = 0
+      let grupoId: string | null = null
+      let suscripcionId: string | null = null
+      let hasta = Date.now() + 30 * 86_400_000
+
+      if (tieneSuscActiva) {
+        // Modalidades grupales (pareja/familia/reducido): solo quien compró
+        // el plan (jefe del grupo) elige la franja.
+        if (susc.grupoId && !susc.esJefeGrupo) {
+          return { error: 'Solo quien adquirió el plan puede elegir el horario del grupo', status: 403 }
+        }
+        franjasRequeridas = susc.week ?? 1
+        personas = susc.personas ?? 1
+        nombrePlan = susc.nombrePlan ?? 'Plan personalizado'
+        grupoId = susc.grupoId ?? null
+        suscripcionId = susc.suscripcionId
+        hasta = susc.fechaVencimiento as number
+      } else {
+        // Solicitud NUEVA previa al pago
+        if (!seleccion || seleccion.tipo !== 'personal') {
+          return { error: 'Necesitas seleccionar un plan personalizado para solicitar horario', status: 400 }
+        }
+        const tarifasDoc = await tx.get(db.collection('tarifas').doc('actual'))
+        const tarifas = tarifasDoc.exists ? (tarifasDoc.data() as Tarifas) : TARIFAS_FALLBACK
+        const precio = calcularPrecio(seleccion, tarifas)
+        const resumen = resumenPlan(seleccion)
+        franjasRequeridas = seleccion.week ?? 1
+        personas = seleccion.personas ?? 1
+        nombrePlan = resumen.titulo
+        monto = precio.disponible ? precio.total : 0
       }
 
-      const franjasRequeridas = susc.week ?? 1
       if (franjas.length !== franjasRequeridas) {
         return {
           error: `Tu plan es ${franjasRequeridas} ${franjasRequeridas === 1 ? 'vez' : 'veces'} por semana — elige ${franjasRequeridas} ${franjasRequeridas === 1 ? 'franja' : 'franjas'}`,
@@ -166,12 +189,8 @@ export async function POST(req: NextRequest) {
 
       // Anti-choque: no dejar crear una solicitud condenada a ser rechazada
       // porque algún horario ya quedó ocupado por otra Clase real del
-      // profesor (grupal o de otro alumno personalizado ya aceptado). Mismo
-      // chequeo que hace aceptar/route.ts, adelantado aquí para no hacerle
-      // perder el tiempo al alumno ni ensuciarle la bandeja de pendientes
-      // al profesor.
+      // profesor (grupal o de otro alumno personalizado ya aceptado).
       const ahora = Date.now()
-      const hasta = susc.fechaVencimiento as number
       const clasesQuery = db.collection('clases')
         .where('instructor_id', '==', profesorId)
         .where('fecha_hora_inicio', '>=', ahora)
@@ -189,7 +208,7 @@ export async function POST(req: NextRequest) {
           const horaFinC = horaColombia(c.fecha_hora_fin)
           return haySolape(f.horaInicio!, f.horaFin!, horaInicioC, horaFinC)
         })
-        if (choque) return { error: 'Alguno de los horarios ya está ocupado, elige otro', status: 409 }
+        if (choque) return { error: 'Alguno de los horarios ya está ocupado por otra clase, elige otro', status: 409 }
       }
 
       const nombreAlumno = `${alumno.nombres ?? ''} ${alumno.apellidos ?? ''}`.trim() || 'Alumno'
@@ -202,10 +221,13 @@ export async function POST(req: NextRequest) {
         profesorId,
         franjas,
         direccion,
-        suscripcionId: susc.suscripcionId,
-        personas: susc.personas ?? 1,
-        grupoId: susc.grupoId ?? null,
+        suscripcionId: suscripcionId ?? null,
+        personas,
+        grupoId: grupoId ?? null,
         estado: 'pendiente',
+        seleccion: seleccion ?? susc?.seleccion ?? null,
+        monto,
+        nombrePlan,
         mensaje,
         motivoRechazo: null,
         mensajeProfesor: null,
@@ -220,7 +242,7 @@ export async function POST(req: NextRequest) {
         destinatarioId: profesorId,
         tipo: 'clase_solicitada',
         titulo: 'Nueva solicitud de horario',
-        mensaje: `${nombreAlumno} pidió una clase personalizada.`,
+        mensaje: `${nombreAlumno} solicitó horario para ${nombrePlan}.`,
         enlace: '/portal',
         actorId: uid,
       }))

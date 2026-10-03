@@ -17,7 +17,7 @@ import { getFirebase } from '@/lib/firebase'
 import { getTransaccionesUsuario } from '@/lib/firestore'
 import { ScrollVideoPanel } from '@/components/shared/ScrollVideoPanel'
 import { BrandImageStrip } from '@/components/shared/BrandImageStrip'
-import type { Transaccion, Clase } from '@/lib/types'
+import type { Transaccion, Clase, SolicitudPersonalizada } from '@/lib/types'
 import { Semanario } from '@/components/dashboard/Semanario'
 import { MensajesPreview } from '@/components/dashboard/MensajesPreview'
 import { RachaFaro } from '@/components/dashboard/RachaFaro'
@@ -79,6 +79,7 @@ export default function DashboardPage() {
   const firstName = user?.nombres ?? 'Atleta'
   const [companeros, setCompaneros] = useState<Companero[]>([])
   const [txPendiente, setTxPendiente] = useState<Transaccion | null>(null)
+  const [solicitudPersonal, setSolicitudPersonal] = useState<SolicitudPersonalizada | null>(null)
   const [txCargada, setTxCargada] = useState(false)
   // Agenda del alumno: últimas 3 semanas + todo lo que viene. Antes solo
   // se guardaba la clase de HOY, así que ni el plan que el profesor ya
@@ -180,6 +181,34 @@ export default function DashboardPage() {
       })
       .catch(() => {})
       .finally(() => setTxCargada(true))
+  }, [user?.uid])
+
+  useEffect(() => {
+    if (!user?.uid) return
+    let unsub = () => {}
+    ;(async () => {
+      try {
+        const [{ db }, { collection, query, where, orderBy, limit, onSnapshot }] = await Promise.all([
+          getFirebase(), import('firebase/firestore'),
+        ])
+        unsub = onSnapshot(
+          query(
+            collection(db, 'solicitudes_personalizadas'),
+            where('alumnoId', '==', user.uid),
+            orderBy('creadoEn', 'desc'),
+            limit(1),
+          ),
+          (snap) => {
+            if (snap.empty) {
+              setSolicitudPersonal(null)
+              return
+            }
+            setSolicitudPersonal({ id: snap.docs[0].id, ...snap.docs[0].data() } as SolicitudPersonalizada)
+          },
+        )
+      } catch {}
+    })()
+    return () => unsub()
   }, [user?.uid])
 
   // "Clase del Día" (protocolo de sesión, notas del coach) vivía 100%
@@ -416,8 +445,62 @@ export default function DashboardPage() {
           </Reveal>
         )}
 
+        {/* Banner de solicitud personalizada en revisión */}
+        {solicitudPersonal?.estado === 'pendiente' && (
+          <Reveal delay={0.04}>
+            <Link
+              href="/dashboard/planes"
+              className="block rounded-2xl border border-[rgba(230,255,0,0.3)] bg-[rgba(230,255,0,0.05)] hover:bg-[rgba(230,255,0,0.08)] p-5 transition-colors duration-200"
+            >
+              <div className="flex items-center gap-4">
+                <span className="material-symbols-outlined text-[24px] text-[var(--color-primary-fixed)]">
+                  hourglass_top
+                </span>
+                <div className="flex-1 min-w-0">
+                  <p className="font-display font-black text-white text-sm">
+                    Solicitud de horario en revisión
+                  </p>
+                  <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60 mt-0.5 truncate">
+                    {solicitudPersonal.nombrePlan || 'Plan Personalizado'} · Esperando confirmación de tu profesor para habilitar el pago.
+                  </p>
+                </div>
+                <span className="material-symbols-outlined text-[var(--color-on-surface-variant)]/40 text-[20px] shrink-0">
+                  chevron_right
+                </span>
+              </div>
+            </Link>
+          </Reveal>
+        )}
+
+        {/* Banner de horario aceptado pendiente de pago */}
+        {solicitudPersonal?.estado === 'horario_aceptado' && !txPendiente?.comprobante_url && (
+          <Reveal delay={0.04}>
+            <Link
+              href="/dashboard/planes"
+              className="block rounded-2xl border border-[rgba(16,185,129,0.35)] bg-[rgba(16,185,129,0.08)] hover:bg-[rgba(16,185,129,0.12)] p-5 transition-colors duration-200 shadow-[0_0_20px_rgba(16,185,129,0.15)]"
+            >
+              <div className="flex items-center gap-4">
+                <span className="material-symbols-outlined text-[26px] text-[var(--color-success-emerald)]">
+                  check_circle
+                </span>
+                <div className="flex-1 min-w-0">
+                  <p className="font-display font-black text-white text-sm">
+                    ¡Tu profesor aceptó tu horario!
+                  </p>
+                  <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/80 mt-0.5 truncate">
+                    {solicitudPersonal.nombrePlan || 'Plan Personalizado'} · Sube tu comprobante de pago para activar tus clases.
+                  </p>
+                </div>
+                <span className="material-symbols-outlined text-[var(--color-on-surface-variant)]/60 text-[20px] shrink-0">
+                  chevron_right
+                </span>
+              </div>
+            </Link>
+          </Reveal>
+        )}
+
         {/* Banner de transacción pendiente */}
-        {txPendiente && (
+        {txPendiente && (!solicitudPersonal || solicitudPersonal.estado !== 'horario_aceptado' || !!txPendiente.comprobante_url) && (
           <Reveal delay={0.05}>
             <Link
               href="/dashboard/planes"

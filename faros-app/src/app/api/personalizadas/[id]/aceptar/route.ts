@@ -85,31 +85,79 @@ export async function POST(
         }
       }
 
-      // Re-validar que el plan del alumno sigue vigente: pudo vencer
-      // entre la solicitud y la aceptación. Se revalida la MISMA entrada
-      // (sol.suscripcionId) con la que se creó la solicitud — el alumno
-      // puede tener varios planes tipo:'personal' activos a la vez (ej.
-      // natación personalizada + actividad física), así que "el" plan ya
-      // no identifica cuál corresponde a esta solicitud puntual.
+      const nombreAlumno = sol.nombreAlumno ?? 'Alumno'
+      const nombreInstructor = `${profesor.nombres ?? ''} ${profesor.apellidos ?? ''}`.trim()
+      const ahora = Date.now()
+
+      // CASO 1: Solicitud previa al pago (sin suscripción activa aún)
+      if (!sol.suscripcionId) {
+        const hasta = ahora + 30 * 86_400_000
+        const clasesQuery = db.collection('clases')
+          .where('instructor_id', '==', sol.profesorId)
+          .where('fecha_hora_inicio', '>=', ahora)
+          .where('fecha_hora_inicio', '<', hasta)
+          .orderBy('fecha_hora_inicio', 'desc')
+        const clasesSnap = await tx.get(clasesQuery)
+        const clasesReales = clasesSnap.docs
+          .map((d) => d.data())
+          .filter((c) => c.estado !== 'cancelada')
+
+        for (const f of solFranjas) {
+          const choque = clasesReales.some((c) => {
+            if (dowColombia(c.fecha_hora_inicio) !== f.dow) return false
+            const horaInicioC = horaColombia(c.fecha_hora_inicio)
+            const horaFinC = horaColombia(c.fecha_hora_fin)
+            return haySolape(f.horaInicio, f.horaFin, horaInicioC, horaFinC)
+          })
+          if (choque) return { error: 'Alguno de los horarios ya está ocupado por otra clase', status: 409 }
+        }
+
+        // Crear la transacción de pago pendiente
+        const txRef = db.collection('transacciones').doc()
+        tx.set(txRef, {
+          transaccionId: txRef.id,
+          usuarioId: sol.alumnoId,
+          nombre_usuario: nombreAlumno,
+          seleccion: sol.seleccion,
+          nombre_plan: sol.nombrePlan ?? 'Plan personalizado',
+          solicitudId: id,
+          monto: sol.monto ?? 0,
+          monto_disponible: true,
+          estado: 'pendiente',
+          comprobante_url: null,
+          fecha_solicitud: ahora,
+          creadoEn: ahora,
+        })
+
+        tx.update(solRef, {
+          estado: 'horario_aceptado',
+          respondidoEn: ahora,
+          mensajeProfesor,
+          transaccionId: txRef.id,
+        })
+
+        const notifRef = db.collection('notificaciones').doc()
+        tx.set(notifRef, notifPayload({
+          destinatarioId: sol.alumnoId,
+          tipo: 'clase_aceptada',
+          titulo: '¡Horario aceptado por tu profesor!',
+          mensaje: `${nombreInstructor || 'Tu profesor'} aceptó tu horario. Ya puedes realizar el pago para confirmar tu plan.`,
+          enlace: '/dashboard/planes',
+          actorId: uid,
+        }))
+
+        return { ok: true as const, horarioAceptado: true, transaccionId: txRef.id }
+      }
+
+      // CASO 2: Solicitud con suscripción activa (renovación / reagendamiento)
       const mapaAlumno: Record<string, any> = alumno.suscripcionesActivas
         ?? (alumno.suscripcionActiva?.suscripcionId ? { [alumno.suscripcionActiva.suscripcionId]: alumno.suscripcionActiva } : {})
-      const susc = sol.suscripcionId ? mapaAlumno[sol.suscripcionId] : alumno.suscripcionActiva
+      const susc = mapaAlumno[sol.suscripcionId] ?? alumno.suscripcionActiva
       if (!susc || susc.tipo !== 'personal' || susc.estado !== 'activa' || susc.fechaVencimiento <= Date.now()) {
         return { error: 'El alumno ya no tiene un plan personalizado activo', status: 409 }
       }
 
-      const ahora = Date.now()
       const hasta = susc.fechaVencimiento as number
-
-      // Anti-choque: cualquier Clase real del profesor (grupal o de otro
-      // alumno personalizado) que caiga el mismo día de la semana y se
-      // solape en horario con la franja pedida.
-      // orderBy explícito (aunque no se use el orden) para que reutilice
-      // el índice compuesto [instructor_id ASC, fecha_hora_inicio DESC]
-      // que ya existe para el calendario del profesor — sin esto, Firestore
-      // exige un índice ASC nuevo (la dirección implícita de un rango sin
-      // orderBy es siempre ascendente) y la transacción falla con
-      // FAILED_PRECONDITION.
       const clasesQuery = db.collection('clases')
         .where('instructor_id', '==', sol.profesorId)
         .where('fecha_hora_inicio', '>=', ahora)
@@ -130,8 +178,6 @@ export async function POST(
         if (choque) return { error: 'Alguno de los horarios ya está ocupado por otra clase', status: 409 }
       }
 
-      const nombreAlumno = sol.nombreAlumno ?? 'Alumno'
-      const nombreInstructor = `${profesor.nombres ?? ''} ${profesor.apellidos ?? ''}`.trim()
       const clasesGeneradas: string[] = []
       for (const f of solFranjas) {
         const ocurrencias = ocurrenciasSemanales(f.dow, f.horaInicio, f.horaFin, new Date(ahora), hasta)
@@ -157,10 +203,6 @@ export async function POST(
         }
       }
 
-      // Muro de mensajería del grupo: igual que /api/clases/[id]/inscribir,
-      // sin esto los alumnos de una personalizada aceptada quedan con
-      // estudiantes_inscritos pero sin permiso para leer/escribir en su
-      // canal (firestore.rules exige estar en `participantes`).
       if (clasesGeneradas.length > 0) {
         const nombreClase = `Personalizada — ${nombreAlumno}`
         tx.set(db.collection('mensajes').doc(canalGrupo(nombreClase)), {

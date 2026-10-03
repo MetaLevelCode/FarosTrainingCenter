@@ -39,16 +39,27 @@ export async function POST(
       if (!solSnap.exists) return { error: 'Solicitud no encontrada', status: 404 }
       const sol = solSnap.data()!
       if (sol.alumnoId !== uid) return { error: 'No autorizado', status: 403 }
-      if (sol.estado !== 'pendiente') return { error: 'Esta solicitud ya fue respondida', status: 409 }
+      if (sol.estado !== 'pendiente' && sol.estado !== 'horario_aceptado') {
+        return { error: 'Esta solicitud ya no puede ser cancelada', status: 409 }
+      }
 
-      tx.update(solRef, { estado: 'cancelada', respondidoEn: Date.now() })
+      const ahora = Date.now()
+      tx.update(solRef, { estado: 'cancelada', respondidoEn: ahora })
+
+      if (sol.transaccionId) {
+        tx.update(db.collection('transacciones').doc(sol.transaccionId), {
+          estado: 'rechazada',
+          motivo_rechazo: 'Cancelado por el alumno',
+          fecha_revision: ahora,
+        })
+      }
 
       const notifRef = db.collection('notificaciones').doc()
       tx.set(notifRef, notifPayload({
         destinatarioId: sol.profesorId,
         tipo: 'clase_cancelada',
         titulo: 'Solicitud de horario cancelada',
-        mensaje: `${sol.nombreAlumno ?? 'Un alumno'} canceló su solicitud pendiente.`,
+        mensaje: `${sol.nombreAlumno ?? 'Un alumno'} canceló su solicitud de horario.`,
         enlace: '/portal',
         actorId: uid,
       }))

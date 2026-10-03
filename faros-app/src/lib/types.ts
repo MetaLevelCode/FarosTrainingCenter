@@ -109,13 +109,14 @@ export interface SolicitudPersonalizada {
   // De cuál de las (potencialmente varias) entradas tipo:'personal' del
   // alumno en suscripcionesActivas es esta solicitud — necesario en
   // cuanto puede tener, ej., natación personalizada Y actividad física
-  // activas a la vez (ver combinacionId en SuscripcionActiva).
-  suscripcionId: string
+  // activas a la vez (ver combinacionId en SuscripcionActiva). Opcional
+  // cuando la solicitud se hace ANTES de pagar.
+  suscripcionId?: string | null
   // Denormalizado desde esa entrada .grupoId al crear la solicitud —
   // permite que /aceptar inscriba a todo el grupo sin releer la
   // suscripción del alumno.
   grupoId?: string | null
-  estado: 'pendiente' | 'aceptada' | 'rechazada' | 'cancelada'
+  estado: 'pendiente' | 'horario_aceptado' | 'aceptada' | 'rechazada' | 'cancelada'
   direccion: string   // casa/conjunto donde el profesor debe ir a dar la clase
   mensaje?: string | null
   motivoRechazo?: string | null
@@ -124,6 +125,11 @@ export interface SolicitudPersonalizada {
   respondidoEn?: number | null
   clasesGeneradas?: string[]
   rangoGeneradoHasta?: number
+  // Campos cuando la solicitud se crea antes de pagar:
+  seleccion?: import('./planes').SeleccionPlan
+  monto?: number
+  nombrePlan?: string
+  transaccionId?: string | null
 }
 
 export interface Estadisticas {
@@ -325,6 +331,7 @@ export interface Transaccion {
   nombre_plan?: string
   // Selección del wizard guardada para que el admin sepa qué pidió el alumno
   seleccion?: import('./planes').SeleccionPlan
+  solicitudId?: string | null  // vinculado si proviene de una solicitud personalizada previa
 }
 
 // ── clases/{claseId} ─────────────────────────────────────────

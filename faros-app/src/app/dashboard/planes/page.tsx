@@ -21,8 +21,12 @@ import { GrupoPersonalizado } from '@/components/dashboard/GrupoPersonalizado'
 import { getTransaccionesUsuario, getSuscripcionesUsuario, getSedes, getGrupos, getTarifas, getPerfilesPublicos, getPlanes } from '@/lib/firestore'
 import { parseVencimiento } from '@/lib/matricula'
 import { displayName, listaSuscripciones, tieneSubModalidad } from '@/lib/types'
-import type { Suscripcion, Sede, Grupo as GrupoFS, Tarifas, PerfilPublico, Plan } from '@/lib/types'
+import type { Suscripcion, Sede, Grupo as GrupoFS, Tarifas, PerfilPublico, Plan, FranjaDisponibilidad, SolicitudPersonalizada as SolicitudPersonalizadaFS } from '@/lib/types'
 import { Card } from '@/components/ui'
+import { getFirebase } from '@/lib/firebase'
+import {
+  slotsDisponibles, sumarMinutos, DURACION_PERSONALIZADA_MIN, normalizarFranjas,
+} from '@/lib/recurrencia'
 import {
   TIPOS, GRUPOS as GRUPOS_FALLBACK, PERSONALES, COMBINACIONES, FRECUENCIAS,
   SELECCION_INICIAL, calcularPrecio, resumenPlan, fmtCOP,
@@ -33,7 +37,7 @@ import {
 const EASE = [0.22, 1, 0.36, 1] as const
 
 // Secuencia de pasos según el tipo de plan elegido.
-type StepKey = 'tipo' | 'grupo' | 'personal' | 'accion' | 'combinacion' | 'conjunto' | 'frecuencia' | 'ninos' | 'virtual' | 'plantilla' | 'resumen'
+type StepKey = 'tipo' | 'grupo' | 'personal' | 'accion' | 'combinacion' | 'conjunto' | 'frecuencia' | 'horario' | 'ninos' | 'virtual' | 'plantilla' | 'resumen'
 export type AccionGrupo = 'adquirir' | 'unirse' | null
 
 // Pareja/Familia/Grupo reducido (personas) y Vacaciones (niños) comparten
@@ -58,7 +62,7 @@ function stepsFor(tipo: TipoPlan | null, personalId: string | null, accionGrupo:
       // definió el jefe del grupo al adquirir el plan.
       if (esModalidadGrupal(personalId) && accionGrupo === 'unirse') return ['tipo', 'personal', 'accion']
       const accion: StepKey[] = esModalidadGrupal(personalId) ? ['accion'] : []
-      return ['tipo', 'personal', ...accion, 'combinacion', 'frecuencia', 'resumen']
+      return ['tipo', 'personal', ...accion, 'combinacion', 'frecuencia', 'horario', 'resumen']
     }
     case 'conjunto': return ['tipo', 'conjunto', 'frecuencia', 'resumen']
     case 'vacaciones': {
@@ -82,10 +86,73 @@ const STEP_TITULO: Record<StepKey, string> = {
   combinacion: '¿Qué combinación quieres entrenar?',
   conjunto: 'Elige tu grupo de conjuntos',
   frecuencia: '¿Con qué frecuencia entrenas?',
+  horario: 'Elige tu profesor y horario',
   ninos: '¿Cuántos niños?',
   virtual: 'Elige tu entrenador',
   plantilla: 'Elige tu plan especial',
   resumen: 'Tu plan a la medida',
+}
+
+const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
+
+type ProfesorPersonal = {
+  uid: string
+  nombre: string
+  foto_perfil?: string | null
+  franjas: FranjaDisponibilidad[]
+  ocupados: string[]
+  slotsTotales: number
+}
+type FilaSlot = { franjaIdx: number; slot: string }
+
+function contarSlots(franjas: FranjaDisponibilidad[]): number {
+  return franjas.reduce((n, f) => n + slotsDisponibles(f.horaInicio, f.horaFin).length, 0)
+}
+
+function slotsLibres(
+  franja: FranjaDisponibilidad,
+  ocupados: Set<string> | string[],
+  tomados: Set<string> = new Set(),
+): string[] {
+  const oSet = ocupados instanceof Set ? ocupados : new Set(ocupados)
+  return slotsDisponibles(franja.horaInicio, franja.horaFin)
+    .filter((s) => !oSet.has(`${franja.dow}:${s}`) && !tomados.has(`${franja.dow}:${s}`))
+}
+
+function slotsTomadosPorOtras(profesor: ProfesorPersonal, filas: FilaSlot[], filaIdx: number): Set<string> {
+  const tomados = new Set<string>()
+  filas.forEach((fl, i) => {
+    if (i === filaIdx || fl.franjaIdx < 0 || !fl.slot) return
+    const f = profesor.franjas[fl.franjaIdx]
+    if (f) tomados.add(`${f.dow}:${fl.slot}`)
+  })
+  return tomados
+}
+
+function inicializarFilas(profesor: ProfesorPersonal, n: number): FilaSlot[] {
+  const ocupados = new Set(profesor.ocupados ?? [])
+  const usados = new Set<string>()
+  const diasUsados = new Set<number>()
+  const filas: FilaSlot[] = []
+
+  for (let i = 0; i < n; i++) {
+    let elegido: { idx: number; slot: string } | null = null
+    for (const soloDiaNuevo of [true, false]) {
+      for (let idx = 0; idx < profesor.franjas.length && !elegido; idx++) {
+        const f = profesor.franjas[idx]
+        if (soloDiaNuevo && diasUsados.has(f.dow)) continue
+        const slot = slotsLibres(f, ocupados, usados)[0]
+        if (slot) elegido = { idx, slot }
+      }
+      if (elegido) break
+    }
+    if (!elegido) { filas.push({ franjaIdx: -1, slot: '' }); continue }
+    const f = profesor.franjas[elegido.idx]
+    usados.add(`${f.dow}:${elegido.slot}`)
+    diasUsados.add(f.dow)
+    filas.push({ franjaIdx: elegido.idx, slot: elegido.slot })
+  }
+  return filas
 }
 
 // ── Lista de beneficios revelada al expandir ──
@@ -248,6 +315,15 @@ export default function PlanesFlowPage() {
   // uno adicional sin perder de vista los que ya tiene.
   const [agregandoOtro, setAgregandoOtro] = useState(false)
 
+  // ── Selección de profesor y horarios para Personalizado ──
+  const [profesoresPersonal, setProfesoresPersonal] = useState<ProfesorPersonal[]>([])
+  const [profesorSel, setProfesorSel] = useState<string>('')
+  const [filasHorario, setFilasHorario] = useState<FilaSlot[]>([])
+  const [direccionHorario, setDireccionHorario] = useState<string>('')
+  const [mensajeHorario, setMensajeHorario] = useState<string>('')
+  const [solicitudPersonal, setSolicitudPersonal] = useState<SolicitudPersonalizadaFS | null>(null)
+  const [cancelandoSolicitud, setCancelandoSolicitud] = useState(false)
+
   useEffect(() => {
     // allSettled: si UNA falla (ej. falta un índice), las otras dos no
     // deben caer también al fallback — antes un solo error tumbaba las tres.
@@ -271,7 +347,69 @@ export default function PlanesFlowPage() {
       .then((r) => r.json())
       .then((d) => setInscritosPorGrupo(d.inscritosPorGrupo ?? {}))
       .catch(() => {}) // silencioso — sin conteo, se asume el grupo abierto
+
+    // Cargar profesores con franjas y ocupados calculados server-side
+    fetch('/api/profesores/publico')
+      .then((r) => r.json())
+      .then((d) => {
+        const profs = (d.profesores ?? []) as Array<{
+          uid: string
+          nombres: string
+          apellidos: string
+          foto_perfil?: string | null
+          disponibilidadPersonal?: FranjaDisponibilidad[]
+          ocupados?: string[]
+        }>
+        const lista: ProfesorPersonal[] = profs
+          .map((u) => {
+            const franjas = (u.disponibilidadPersonal ?? []) as FranjaDisponibilidad[]
+            return {
+              uid: u.uid,
+              nombre: `${u.nombres ?? ''} ${u.apellidos ?? ''}`.trim(),
+              foto_perfil: u.foto_perfil ?? null,
+              franjas,
+              ocupados: u.ocupados ?? [],
+              slotsTotales: contarSlots(franjas),
+            }
+          })
+          .filter((p) => p.franjas.length > 0)
+        setProfesoresPersonal(lista)
+      })
+      .catch(() => {})
   }, [])
+
+  // Escucha solicitudes_personalizadas del usuario en tiempo real
+  useEffect(() => {
+    if (!user?.uid) return
+    let unsub = () => {}
+    ;(async () => {
+      try {
+        const [{ db }, { collection, query, where, orderBy, limit, onSnapshot }] = await Promise.all([
+          getFirebase(), import('firebase/firestore'),
+        ])
+        unsub = onSnapshot(
+          query(
+            collection(db, 'solicitudes_personalizadas'),
+            where('alumnoId', '==', user.uid),
+            orderBy('creadoEn', 'desc'),
+            limit(1),
+          ),
+          (snap) => {
+            if (snap.empty) {
+              setSolicitudPersonal(null)
+              return
+            }
+            const solData = { id: snap.docs[0].id, ...snap.docs[0].data() } as SolicitudPersonalizadaFS
+            solData.franjas = normalizarFranjas(solData)
+            setSolicitudPersonal(solData)
+          },
+        )
+      } catch (err) {
+        console.error(err)
+      }
+    })()
+    return () => unsub()
+  }, [user?.uid])
 
   // Grupos a mostrar: los de Firestore si el seed corrió, si no el fallback estático.
   // Sirve a dos wizards (grupal y conjunto) — se separan por `categoria`.
@@ -359,9 +497,17 @@ export default function PlanesFlowPage() {
     try {
       const raw = localStorage.getItem(PENDIENTE_KEY)
       if (!raw) return
-      localStorage.removeItem(PENDIENTE_KEY)
-      const saved = JSON.parse(raw) as SeleccionPlan
-      setSel(saved)
+      const saved = JSON.parse(raw) as any
+      if (saved.tipo) {
+        setSel(saved)
+      }
+
+      // Si viene de registrarse con un plan personalizado y horario ya seleccionado
+      if (saved.tipo === 'personal' && saved.profesorId && saved.franjas && user) {
+        localStorage.removeItem(PENDIENTE_KEY)
+        enviarSolicitudGuardada(saved)
+        return
+      }
 
       const codigoGuardado = localStorage.getItem(PENDIENTE_UNIRSE_KEY)
       const accion: AccionGrupo = codigoGuardado
@@ -377,9 +523,12 @@ export default function PlanesFlowPage() {
         }
       }
       setAccionGrupo(accion)
-      setStepIdx(stepsFor(saved.tipo, saved.personalId, accion).length - 1) // directo al último paso
+      if (!saved.profesorId) {
+        localStorage.removeItem(PENDIENTE_KEY)
+        setStepIdx(stepsFor(saved.tipo, saved.personalId, accion).length - 1) // directo al último paso
+      }
     } catch {}
-  }, [])
+  }, [user]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const steps = useMemo(() => stepsFor(sel.tipo, sel.personalId, accionGrupo), [sel.tipo, sel.personalId, accionGrupo])
   const stepKey = steps[Math.min(stepIdx, steps.length - 1)]
@@ -418,10 +567,39 @@ export default function PlanesFlowPage() {
       case 'personal': return !!sel.personalId
       case 'accion': return accionGrupo === 'adquirir'
       case 'combinacion': return !!sel.combinacionId
+      case 'horario': {
+        const req = sel.week ?? 1
+        return (
+          !!profesorSel &&
+          filasHorario.length === req &&
+          filasHorario.every((f) => f.franjaIdx >= 0 && !!f.slot) &&
+          direccionHorario.trim().length > 0
+        )
+      }
       case 'virtual': return !!sel.profesorVirtualId
       default: return true
     }
   })()
+
+  function elegirProfesorPersonal(uid: string) {
+    setProfesorSel(uid)
+    const profesor = profesoresPersonal.find((p) => p.uid === uid)
+    if (profesor) {
+      setFilasHorario(inicializarFilas(profesor, sel.week ?? 1))
+    } else {
+      setFilasHorario([])
+    }
+  }
+
+  // Ajustar filas si cambia la frecuencia seleccionada
+  useEffect(() => {
+    if (profesorSel && profesoresPersonal.length > 0) {
+      const profesor = profesoresPersonal.find((p) => p.uid === profesorSel)
+      if (profesor && filasHorario.length !== (sel.week ?? 1)) {
+        setFilasHorario(inicializarFilas(profesor, sel.week ?? 1))
+      }
+    }
+  }, [sel.week, profesorSel, profesoresPersonal, filasHorario.length])
 
   function goNext() {
     if (stepIdx < steps.length - 1) { setDir(1); setStepIdx((s) => s + 1) }
@@ -432,12 +610,169 @@ export default function PlanesFlowPage() {
   function pickTipo(tipo: TipoPlan) {
     setSel({ ...SELECCION_INICIAL, tipo })
     setAccionGrupo(null)
+    setProfesorSel('')
+    setFilasHorario([])
+  }
+
+  async function enviarSolicitudGuardada(saved: any) {
+    setSolicitando(true)
+    try {
+      const { getAuth } = await import('firebase/auth')
+      const idToken = await getAuth().currentUser?.getIdToken()
+      if (!idToken) throw new Error('No autenticado')
+
+      const res = await fetch('/api/personalizadas/solicitar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({
+          profesorId: saved.profesorId,
+          franjas: saved.franjas,
+          direccion: saved.direccion,
+          mensaje: saved.mensaje || undefined,
+          seleccion: saved,
+        }),
+      })
+      const data = await res.json()
+      if (res.ok && data.solicitudId) {
+        setSolicitudPersonal({
+          id: data.solicitudId,
+          solicitudId: data.solicitudId,
+          alumnoId: user!.uid,
+          nombreAlumno: displayName(user!),
+          profesorId: saved.profesorId,
+          franjas: saved.franjas,
+          personas: saved.personas ?? 1,
+          direccion: saved.direccion,
+          mensaje: saved.mensaje || null,
+          estado: 'pendiente',
+          monto: saved.monto,
+          nombrePlan: saved.nombrePlan,
+          creadoEn: Date.now(),
+        })
+        setSolicitado(true)
+      }
+    } catch (e) {
+      console.error(e)
+    } finally {
+      setSolicitando(false)
+    }
+  }
+
+  async function cancelarSolicitudPersonal() {
+    if (!solicitudPersonal) return
+    setCancelandoSolicitud(true)
+    try {
+      const { getAuth } = await import('firebase/auth')
+      const idToken = await getAuth().currentUser?.getIdToken()
+      if (!idToken) throw new Error('No autenticado')
+
+      const res = await fetch(`/api/personalizadas/${solicitudPersonal.id}/cancelar`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+      })
+      if (!res.ok) {
+        const data = await res.json()
+        throw new Error(data.error ?? 'No se pudo cancelar')
+      }
+      setSolicitudPersonal(null)
+      setSolicitado(false)
+      setTxPendienteId(null)
+      setStepIdx(0)
+    } catch (err: any) {
+      alert(err.message ?? 'Error al cancelar la solicitud')
+    } finally {
+      setCancelandoSolicitud(false)
+    }
   }
 
   async function solicitar() {
     if (!user) {
-      try { localStorage.setItem(PENDIENTE_KEY, JSON.stringify(sel)) } catch {}
+      const payloadGuardar: any = { ...sel }
+      if (sel.tipo === 'personal') {
+        const profesor = profesoresPersonal.find((p) => p.uid === profesorSel)
+        if (profesor) {
+          const franjasBody = filasHorario.map((fl) => {
+            const f = profesor.franjas[fl.franjaIdx]
+            return {
+              dow: f.dow,
+              horaInicio: fl.slot,
+              horaFin: sumarMinutos(fl.slot, DURACION_PERSONALIZADA_MIN),
+            }
+          })
+          payloadGuardar.profesorId = profesorSel
+          payloadGuardar.franjas = franjasBody
+          payloadGuardar.direccion = direccionHorario.trim()
+          payloadGuardar.mensaje = mensajeHorario.trim()
+          payloadGuardar.monto = precio.total
+          payloadGuardar.nombrePlan = resumen.titulo
+        }
+      }
+      try { localStorage.setItem(PENDIENTE_KEY, JSON.stringify(payloadGuardar)) } catch {}
       router.push('/registro')
+      return
+    }
+
+    // Para Personalizado: la solicitud de horario va directamente al profesor
+    if (sel.tipo === 'personal') {
+      const profesor = profesoresPersonal.find((p) => p.uid === profesorSel)
+      if (!profesor) {
+        setErrorSolicitud('Debes seleccionar un profesor')
+        return
+      }
+      const franjasBody = filasHorario.map((fl) => {
+        const f = profesor.franjas[fl.franjaIdx]
+        return {
+          dow: f.dow,
+          horaInicio: fl.slot,
+          horaFin: sumarMinutos(fl.slot, DURACION_PERSONALIZADA_MIN),
+        }
+      })
+
+      setSolicitando(true)
+      setErrorSolicitud(null)
+      try {
+        const { getAuth } = await import('firebase/auth')
+        const idToken = await getAuth().currentUser?.getIdToken()
+        if (!idToken) throw new Error('No autenticado')
+
+        const res = await fetch('/api/personalizadas/solicitar', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            profesorId: profesorSel,
+            franjas: franjasBody,
+            direccion: direccionHorario.trim(),
+            mensaje: mensajeHorario.trim() || undefined,
+            seleccion: sel,
+          }),
+        })
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error ?? 'Error al enviar la solicitud')
+
+        setSolicitudPersonal({
+          id: data.solicitudId,
+          solicitudId: data.solicitudId,
+          alumnoId: user.uid,
+          nombreAlumno: displayName(user),
+          profesorId: profesorSel,
+          franjas: franjasBody,
+          personas: sel.personas ?? 1,
+          direccion: direccionHorario.trim(),
+          mensaje: mensajeHorario.trim() || null,
+          estado: 'pendiente',
+          monto: precio.total,
+          nombrePlan: resumen.titulo,
+          creadoEn: Date.now(),
+        })
+        setSolicitado(true)
+      } catch (err: any) {
+        setErrorSolicitud(err.message ?? 'No se pudo enviar la solicitud. Intenta de nuevo.')
+      } finally {
+        setSolicitando(false)
+      }
       return
     }
 
@@ -818,6 +1153,208 @@ export default function PlanesFlowPage() {
     )
   }
 
+  // Solicitud personalizada en revisión (el profesor aún no la acepta)
+  if (solicitudPersonal && solicitudPersonal.estado === 'pendiente' && !agregandoOtro) {
+    const profObj = profesoresPersonal.find((p) => p.uid === solicitudPersonal.profesorId)
+    const nombreProfesor = profObj?.nombre ?? 'Tu profesor'
+
+    return (
+      <div className="relative min-h-dvh flex flex-col">
+        <WaterBackground />
+        <header className="relative z-10 h-20 px-5 md:px-10 flex items-center justify-between shrink-0" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
+          <FarosWordmark size="sm" />
+          <Link href="/dashboard" aria-label="Volver al dashboard"
+            className="w-11 h-11 rounded-full border border-white/10 bg-white/5 flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:border-white/25 transition-colors duration-200"
+          >
+            <span className="material-symbols-outlined text-[20px]">close</span>
+          </Link>
+        </header>
+        <main className="relative z-10 flex-1 flex items-center justify-center px-5 md:px-10 pb-12">
+          <div className="w-full max-w-lg">
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, ease: EASE }}
+              className="rounded-[2rem] liquid-glass p-8 md:p-10 text-center"
+            >
+              <span className="w-20 h-20 rounded-full bg-[rgba(230,255,0,0.1)] border border-[rgba(230,255,0,0.25)] flex items-center justify-center mx-auto mb-6 shadow-[0_0_24px_rgba(230,255,0,0.15)]">
+                <span className="material-symbols-outlined text-[38px] text-[var(--color-primary-fixed)]">hourglass_top</span>
+              </span>
+              <span className="label-caps text-[10px] text-[var(--color-primary-fixed)]">Solicitud en curso</span>
+              <h2 className="font-display text-2xl md:text-3xl font-black text-white uppercase tracking-tight mt-2 mb-3">
+                Horario en revisión
+              </h2>
+              <p className="text-sm text-[var(--color-on-surface-variant)]/70 max-w-md mx-auto mb-8 leading-relaxed">
+                Le hemos enviado tu propuesta de horario a <span className="text-white font-bold">{nombreProfesor}</span>.
+                No pagarás nada hasta que el profesor confirme la disponibilidad.
+              </p>
+
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 text-left mb-8 space-y-3.5">
+                <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                  <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Plan</span>
+                  <span className="font-display font-bold text-white text-sm">{solicitudPersonal.nombrePlan || 'Personalizado'}</span>
+                </div>
+                <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                  <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Profesor</span>
+                  <div className="flex items-center gap-2">
+                    {profObj?.foto_perfil && (
+                      <img src={profObj.foto_perfil} alt={nombreProfesor} className="w-6 h-6 rounded-full object-cover" />
+                    )}
+                    <span className="text-sm text-white font-medium">{nombreProfesor}</span>
+                  </div>
+                </div>
+                <div>
+                  <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1.5">Horarios propuestos</span>
+                  <div className="space-y-1">
+                    {(solicitudPersonal.franjas ?? []).map((f, i) => (
+                      <p key={i} className="text-xs text-[var(--color-on-surface-variant)]/80 flex items-center gap-1.5">
+                        <span className="material-symbols-outlined text-[14px] text-[var(--color-primary-fixed)]">schedule</span>
+                        {DIAS[f.dow]}: {f.horaInicio} – {f.horaFin}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+                {solicitudPersonal.direccion && (
+                  <div className="border-t border-white/5 pt-3">
+                    <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1">Dirección</span>
+                    <p className="text-xs text-[var(--color-on-surface-variant)]/80 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[14px] text-[var(--color-on-surface-variant)]/60">location_on</span>
+                      {solicitudPersonal.direccion}
+                    </p>
+                  </div>
+                )}
+                {solicitudPersonal.monto != null && (
+                  <div className="flex items-center justify-between border-t border-white/5 pt-3">
+                    <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Valor del plan</span>
+                    <span className="font-display font-black text-[var(--color-primary-fixed)] text-base">{fmtCOP(solicitudPersonal.monto)}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <Link href="/dashboard">
+                  <Button fullWidth size="lg">Volver al dashboard</Button>
+                </Link>
+                <button
+                  type="button"
+                  onClick={cancelarSolicitudPersonal}
+                  disabled={cancelandoSolicitud}
+                  className="w-full text-center label-caps text-[10px] text-[var(--color-danger-crimson)]/80 hover:text-[var(--color-danger-crimson)] transition-colors py-2"
+                >
+                  {cancelandoSolicitud ? 'Cancelando solicitud…' : 'Cancelar solicitud de horario'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        </main>
+      </div>
+    )
+  }
+
+  // Solicitud personalizada con horario aceptado por el profesor: pedir pago y comprobante
+  if (solicitudPersonal && solicitudPersonal.estado === 'horario_aceptado' && !comprobanteUrl && !txEnRevision) {
+    const profObj = profesoresPersonal.find((p) => p.uid === solicitudPersonal.profesorId)
+    const nombreProfesor = profObj?.nombre ?? 'Tu profesor'
+    const txIdEfectiva = solicitudPersonal.transaccionId || txPendienteId || ''
+
+    return (
+      <div className="relative min-h-dvh flex flex-col">
+        <WaterBackground />
+        <header className="relative z-10 h-20 px-5 md:px-10 flex items-center justify-between shrink-0" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
+          <FarosWordmark size="sm" />
+          <Link href="/dashboard" aria-label="Volver al dashboard"
+            className="w-11 h-11 rounded-full border border-white/10 bg-white/5 flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:border-white/25 transition-colors duration-200"
+          >
+            <span className="material-symbols-outlined text-[20px]">close</span>
+          </Link>
+        </header>
+        <main className="relative z-10 flex-1 flex items-center justify-center px-5 md:px-10 pb-12">
+          <div className="w-full max-w-xl">
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, ease: EASE }}
+            >
+              <div className="text-center mb-8">
+                <span className="w-16 h-16 rounded-full bg-[rgba(16,185,129,0.15)] border border-[rgba(16,185,129,0.35)] flex items-center justify-center mx-auto mb-4 text-[var(--color-success-emerald)] shadow-[0_0_24px_rgba(16,185,129,0.2)]">
+                  <span className="material-symbols-outlined text-[32px]">check_circle</span>
+                </span>
+                <span className="label-caps text-[10px] text-[var(--color-success-emerald)]">¡Horario aceptado!</span>
+                <h1 className="font-display text-[clamp(1.75rem,5vw,2.5rem)] font-black text-white uppercase tracking-tighter leading-tight mt-2 mb-3">
+                  Sube tu comprobante de pago
+                </h1>
+                <p className="text-sm text-[var(--color-on-surface-variant)]/70 max-w-md mx-auto leading-relaxed">
+                  <span className="text-white font-bold">{nombreProfesor}</span> aceptó tu horario propuesto.
+                  Realiza la transferencia y adjunta tu comprobante para activar tus clases.
+                </p>
+              </div>
+
+              {/* Resumen del horario confirmado */}
+              <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 mb-8 space-y-3">
+                <div className="flex items-center justify-between border-b border-white/5 pb-2.5">
+                  <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Plan confirmado</span>
+                  <span className="font-display font-bold text-white text-sm">{solicitudPersonal.nombrePlan || 'Personalizado'}</span>
+                </div>
+                <div className="flex items-center justify-between border-b border-white/5 pb-2.5">
+                  <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Profesor</span>
+                  <span className="text-sm text-white font-medium">{nombreProfesor}</span>
+                </div>
+                <div>
+                  <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1">Horario reservado</span>
+                  {(solicitudPersonal.franjas ?? []).map((f, i) => (
+                    <p key={i} className="text-xs text-[var(--color-on-surface-variant)]/80 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[13px] text-[var(--color-success-emerald)]">event</span>
+                      {DIAS[f.dow]}: {f.horaInicio} – {f.horaFin}
+                    </p>
+                  ))}
+                </div>
+                {solicitudPersonal.direccion && (
+                  <div className="border-t border-white/5 pt-2.5">
+                    <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1">Dirección</span>
+                    <p className="text-xs text-[var(--color-on-surface-variant)]/80">{solicitudPersonal.direccion}</p>
+                  </div>
+                )}
+                {solicitudPersonal.monto != null && (
+                  <div className="flex items-center justify-between border-t border-white/5 pt-2.5">
+                    <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Valor a transferir</span>
+                    <span className="font-display font-black text-[var(--color-primary-fixed)] text-lg">{fmtCOP(solicitudPersonal.monto)}</span>
+                  </div>
+                )}
+              </div>
+
+              {txIdEfectiva ? (
+                <SubirComprobante
+                  transaccionId={txIdEfectiva}
+                  uid={user!.uid}
+                  nombreUsuario={displayName(user!)}
+                  monto={solicitudPersonal.monto ?? txPendienteMonto ?? undefined}
+                  nombrePlan={solicitudPersonal.nombrePlan ?? txPendienteNombrePlan ?? undefined}
+                  onSubido={(url) => { setComprobanteUrl(url); setTxPendienteId(null) }}
+                />
+              ) : (
+                <div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-center">
+                  <Spinner size="md" />
+                  <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-3">Generando orden de pago…</p>
+                </div>
+              )}
+
+              <div className="text-center mt-6">
+                <button
+                  type="button"
+                  onClick={cancelarSolicitudPersonal}
+                  disabled={cancelandoSolicitud}
+                  className="label-caps text-[10px] text-[var(--color-danger-crimson)]/80 hover:text-[var(--color-danger-crimson)] transition-colors"
+                >
+                  {cancelandoSolicitud ? 'Cancelando…' : 'Cancelar esta solicitud'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        </main>
+      </div>
+    )
+  }
+
   // Tx pendiente sin comprobante detectada al abrir la página
   if (txPendienteId && !comprobanteUrl) {
     return (
@@ -1182,6 +1719,271 @@ export default function PlanesFlowPage() {
               </div>
             )}
 
+            {/* PASO: HORARIO (personal) */}
+            {stepKey === 'horario' && (
+              <div className="space-y-8">
+                {/* 1. Selector de profesor */}
+                {!profesorSel ? (
+                  <div>
+                    <div className="text-center mb-6">
+                      <span className="label-caps text-[10px] text-[var(--color-primary-fixed)]">Paso 1 de 2</span>
+                      <h3 className="font-display text-2xl font-black text-white uppercase tracking-tight mt-1">
+                        Elige tu profesor
+                      </h3>
+                      <p className="text-sm text-[var(--color-on-surface-variant)]/70 mt-1.5 max-w-md mx-auto">
+                        Selecciona el entrenador con el que deseas coordinar tus clases personalizadas.
+                      </p>
+                    </div>
+
+                    {profesoresPersonal.length === 0 ? (
+                      <div className="rounded-2xl border border-white/10 bg-white/5 p-8 text-center">
+                        <Spinner size="md" />
+                        <p className="text-sm text-[var(--color-on-surface-variant)]/60 mt-3">
+                          Consultando profesores y disponibilidad…
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {profesoresPersonal.map((p) => {
+                          const diasUnicos = Array.from(new Set(p.franjas.map((f) => DIAS[f.dow].slice(0, 3))))
+                          return (
+                            <button
+                              key={p.uid}
+                              type="button"
+                              onClick={() => elegirProfesorPersonal(p.uid)}
+                              className="text-left rounded-3xl border border-white/15 bg-white/[0.04] hover:border-[var(--color-primary-fixed)] hover:bg-[rgba(230,255,0,0.04)] p-6 transition-all duration-300 group flex items-start gap-4 active:scale-[0.99]"
+                            >
+                              {p.foto_perfil ? (
+                                <img
+                                  src={p.foto_perfil}
+                                  alt={p.nombre}
+                                  className="w-14 h-14 rounded-2xl object-cover border border-white/15 shrink-0 group-hover:border-[var(--color-primary-fixed)] transition-colors"
+                                />
+                              ) : (
+                                <div className="w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center text-white font-display font-extrabold text-lg shrink-0 group-hover:border-[var(--color-primary-fixed)] transition-colors">
+                                  {p.nombre.slice(0, 2).toUpperCase()}
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="font-display font-extrabold text-white text-base uppercase tracking-tight group-hover:text-[var(--color-primary-fixed)] transition-colors">
+                                  {p.nombre}
+                                </p>
+                                <div className="flex flex-wrap gap-1.5 mt-2">
+                                  {diasUnicos.map((d) => (
+                                    <span key={d} className="label-caps text-[9px] px-2 py-0.5 rounded-md bg-white/5 text-[var(--color-on-surface-variant)]/80">
+                                      {d}
+                                    </span>
+                                  ))}
+                                </div>
+                                <p className="text-[11px] text-[var(--color-primary-fixed)]/80 mt-2 font-medium">
+                                  {p.slotsTotales} horarios disponibles
+                                </p>
+                              </div>
+                              <span className="material-symbols-outlined text-[var(--color-on-surface-variant)]/40 group-hover:text-[var(--color-primary-fixed)] group-hover:translate-x-1 transition-all mt-1">
+                                arrow_forward
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* 2. Profesor seleccionado + Configuración de horarios por sesión */
+                  <div className="space-y-6">
+                    {/* Header del profesor seleccionado */}
+                    {(() => {
+                      const prof = profesoresPersonal.find((p) => p.uid === profesorSel)
+                      if (!prof) return null
+                      return (
+                        <div className="rounded-2xl border border-[var(--color-primary-fixed)]/30 bg-[rgba(230,255,0,0.06)] p-5 flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-4 min-w-0">
+                            {prof.foto_perfil ? (
+                              <img src={prof.foto_perfil} alt={prof.nombre} className="w-12 h-12 rounded-xl object-cover border border-white/20 shrink-0" />
+                            ) : (
+                              <div className="w-12 h-12 rounded-xl bg-white/10 flex items-center justify-center text-white font-display font-black text-sm shrink-0">
+                                {prof.nombre.slice(0, 2).toUpperCase()}
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <span className="label-caps text-[9px] text-[var(--color-primary-fixed)]">Profesor asignado</span>
+                              <p className="font-display font-black text-white text-base uppercase tracking-tight truncate">{prof.nombre}</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => { setProfesorSel(''); setFilasHorario([]) }}
+                            className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/70 hover:text-white underline shrink-0 px-2 py-1"
+                          >
+                            Cambiar
+                          </button>
+                        </div>
+                      )
+                    })()}
+
+                    {/* Selector de horario para cada sesión (según frecuencia sel.week) */}
+                    {(() => {
+                      const prof = profesoresPersonal.find((p) => p.uid === profesorSel)
+                      if (!prof) return null
+                      const req = sel.week ?? 1
+
+                      return (
+                        <div className="space-y-5">
+                          <div className="flex items-center justify-between">
+                            <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60">
+                              Configura tus {req} {req === 1 ? 'sesión semanal' : 'sesiones semanales'}
+                            </span>
+                            <span className="text-xs text-[var(--color-on-surface-variant)]/50">
+                              {filasHorario.filter((f) => f.franjaIdx >= 0 && !!f.slot).length} de {req} seleccionadas
+                            </span>
+                          </div>
+
+                          {filasHorario.map((fila, filaIdx) => {
+                            const tomados = slotsTomadosPorOtras(prof, filasHorario, filaIdx)
+                            const franjaActual = prof.franjas[fila.franjaIdx]
+                            const slotsDisponibles = franjaActual ? slotsLibres(franjaActual, prof.ocupados, tomados) : []
+
+                            return (
+                              <div key={filaIdx} className="rounded-3xl border border-white/15 bg-white/[0.03] p-6 space-y-4">
+                                <div className="flex items-center justify-between">
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="w-6 h-6 rounded-full bg-[var(--color-primary-fixed)] text-black font-display font-black text-xs flex items-center justify-center">
+                                      {filaIdx + 1}
+                                    </span>
+                                    <p className="font-display font-extrabold text-white text-sm uppercase tracking-tight">
+                                      Sesión {filaIdx + 1}
+                                    </p>
+                                  </div>
+                                  {fila.slot && franjaActual && (
+                                    <span className="label-caps text-[9px] px-2.5 py-1 rounded-full bg-[rgba(230,255,0,0.1)] text-[var(--color-primary-fixed)] border border-[rgba(230,255,0,0.2)]">
+                                      {DIAS[franjaActual.dow]} · {fila.slot}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Selección de día/franja */}
+                                <div>
+                                  <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-2">
+                                    Día disponible del profesor
+                                  </label>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                    {prof.franjas.map((f, idx) => {
+                                      const estaFranjaSeleccionada = fila.franjaIdx === idx
+                                      const slotsDeEsta = slotsLibres(f, prof.ocupados, tomados)
+                                      const tieneDisponibles = slotsDeEsta.length > 0
+                                      return (
+                                        <button
+                                          key={idx}
+                                          type="button"
+                                          disabled={!tieneDisponibles && !estaFranjaSeleccionada}
+                                          onClick={() => {
+                                            const nuevos = [...filasHorario]
+                                            const primerSlot = slotsDeEsta[0] ?? ''
+                                            nuevos[filaIdx] = { franjaIdx: idx, slot: primerSlot }
+                                            setFilasHorario(nuevos)
+                                          }}
+                                          className={`px-3 py-2.5 rounded-xl border text-left transition-all text-xs ${
+                                            estaFranjaSeleccionada
+                                              ? 'border-[var(--color-primary-fixed)] bg-[rgba(230,255,0,0.12)] text-white font-bold shadow-[0_0_12px_rgba(230,255,0,0.1)]'
+                                              : tieneDisponibles
+                                                ? 'border-white/10 bg-white/5 text-[var(--color-on-surface-variant)] hover:border-white/25 hover:text-white'
+                                                : 'border-white/5 bg-transparent text-[var(--color-on-surface-variant)]/30 cursor-not-allowed'
+                                          }`}
+                                        >
+                                          <p className="font-semibold">{DIAS[f.dow]}</p>
+                                          <p className="text-[10px] opacity-60">{f.horaInicio} – {f.horaFin}</p>
+                                        </button>
+                                      )
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* Selección de hora específica (1 hora) */}
+                                {franjaActual && (
+                                  <div>
+                                    <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-2">
+                                      Hora de inicio (1 hora de clase)
+                                    </label>
+                                    {slotsDisponibles.length === 0 ? (
+                                      <p className="text-xs text-[var(--color-danger-crimson)]">
+                                        No quedan horas libres en este día. Selecciona otro día.
+                                      </p>
+                                    ) : (
+                                      <div className="flex flex-wrap gap-2">
+                                        {slotsDisponibles.map((s) => {
+                                          const seleccionado = fila.slot === s
+                                          const fin = sumarMinutos(s, DURACION_PERSONALIZADA_MIN)
+                                          return (
+                                            <button
+                                              key={s}
+                                              type="button"
+                                              onClick={() => {
+                                                const nuevos = [...filasHorario]
+                                                nuevos[filaIdx] = { ...nuevos[filaIdx], slot: s }
+                                                setFilasHorario(nuevos)
+                                              }}
+                                              className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all ${
+                                                seleccionado
+                                                  ? 'border-[var(--color-primary-fixed)] bg-[var(--color-primary-fixed)] text-black shadow-[0_0_14px_rgba(230,255,0,0.35)]'
+                                                  : 'border-white/10 bg-white/5 text-white hover:border-white/30'
+                                              }`}
+                                            >
+                                              {s} – {fin}
+                                            </button>
+                                          )
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )
+                    })()}
+
+                    {/* Dirección donde se dictará la clase */}
+                    <div className="rounded-3xl border border-white/15 bg-white/[0.03] p-6 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <span className="material-symbols-outlined text-[var(--color-primary-fixed)] text-[18px]">location_on</span>
+                        <label className="font-display font-extrabold text-white text-sm uppercase tracking-tight">
+                          Lugar o dirección de la clase
+                        </label>
+                      </div>
+                      <p className="text-xs text-[var(--color-on-surface-variant)]/60">
+                        Indica la dirección exacta (ej: Piscina del conjunto residencial, Edificio, Apto o sede deportiva).
+                      </p>
+                      <input
+                        type="text"
+                        value={direccionHorario}
+                        onChange={(e) => setDireccionHorario(e.target.value)}
+                        placeholder="Ej: Conjunto Residencial Los Álamos, Calle 45 # 12-34, Piscina social"
+                        className="w-full bg-white/5 border border-white/15 rounded-2xl px-4 py-3.5 text-sm text-white placeholder:text-white/30 focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors"
+                      />
+                    </div>
+
+                    {/* Mensaje o indicaciones adicionales */}
+                    <div className="rounded-3xl border border-white/15 bg-white/[0.03] p-6 space-y-3">
+                      <div className="flex items-center gap-2">
+                        <span className="material-symbols-outlined text-[var(--color-on-surface-variant)]/70 text-[18px]">notes</span>
+                        <label className="font-display font-extrabold text-white text-sm uppercase tracking-tight">
+                          Mensaje para el profesor <span className="text-[var(--color-on-surface-variant)]/40 font-normal lowercase">(opcional)</span>
+                        </label>
+                      </div>
+                      <textarea
+                        value={mensajeHorario}
+                        onChange={(e) => setMensajeHorario(e.target.value)}
+                        rows={3}
+                        placeholder="Ej: Nivel intermedio, me gustaría mejorar resistencia en estilo libre. Avisar en portería con el apto 301."
+                        className="w-full bg-white/5 border border-white/15 rounded-2xl px-4 py-3.5 text-sm text-white placeholder:text-white/30 focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors resize-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* PASO: NIÑOS (vacaciones) */}
             {stepKey === 'ninos' && (
               <div className="rounded-3xl border border-white/20 bg-[rgba(255,255,255,0.04)] p-10">
@@ -1279,6 +2081,65 @@ export default function PlanesFlowPage() {
                     )}
                   </div>
 
+                  {/* Resumen del profesor y horarios para plan personalizado */}
+                  {sel.tipo === 'personal' && profesorSel && (
+                    <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 mb-8 space-y-3">
+                      <span className="label-caps text-[9px] text-[var(--color-primary-fixed)]">Horario acordado con tu profesor</span>
+                      <div className="flex items-center gap-3 pt-1">
+                        {(() => {
+                          const prof = profesoresPersonal.find((p) => p.uid === profesorSel)
+                          if (!prof) return null
+                          return (
+                            <>
+                              {prof.foto_perfil ? (
+                                <img src={prof.foto_perfil} alt={prof.nombre} className="w-10 h-10 rounded-full object-cover border border-white/20" />
+                              ) : (
+                                <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white font-bold text-xs">
+                                  {prof.nombre.slice(0, 2).toUpperCase()}
+                                </div>
+                              )}
+                              <div>
+                                <p className="font-display font-black text-white text-sm uppercase">{prof.nombre}</p>
+                                <p className="text-xs text-[var(--color-on-surface-variant)]/60">Profesor asignado</p>
+                              </div>
+                            </>
+                          )
+                        })()}
+                      </div>
+                      <div className="border-t border-white/5 pt-2.5 space-y-1">
+                        {filasHorario.map((fl, i) => {
+                          const prof = profesoresPersonal.find((p) => p.uid === profesorSel)
+                          const franja = prof?.franjas[fl.franjaIdx]
+                          if (!franja) return null
+                          return (
+                            <p key={i} className="text-xs text-[var(--color-on-surface-variant)]/80 flex items-center gap-2">
+                              <span className="material-symbols-outlined text-[14px] text-[var(--color-primary-fixed)]">check</span>
+                              {DIAS[franja.dow]}: {fl.slot} – {sumarMinutos(fl.slot, DURACION_PERSONALIZADA_MIN)}
+                            </p>
+                          )
+                        })}
+                      </div>
+                      {direccionHorario && (
+                        <div className="border-t border-white/5 pt-2">
+                          <p className="text-xs text-[var(--color-on-surface-variant)]/60 flex items-center gap-1.5">
+                            <span className="material-symbols-outlined text-[14px]">location_on</span>
+                            {direccionHorario}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Aviso claro sobre el pago para plan personalizado */}
+                  {sel.tipo === 'personal' && (
+                    <div className="rounded-2xl border border-[rgba(230,255,0,0.25)] bg-[rgba(230,255,0,0.05)] p-4 mb-8 flex items-start gap-3">
+                      <span className="material-symbols-outlined text-[20px] text-[var(--color-primary-fixed)] shrink-0 mt-0.5">info</span>
+                      <p className="text-xs text-[var(--color-on-surface-variant)]/80 leading-relaxed">
+                        <strong className="text-white">Primero confirmamos tu horario:</strong> No realizarás ningún pago ahora. El profesor recibirá tu solicitud y, una vez que la acepte, se habilitará el pago para activar tus clases.
+                      </p>
+                    </div>
+                  )}
+
                   {precio.disponible ? (
                     <div className="flex items-end justify-between mb-9">
                       <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50">
@@ -1304,14 +2165,20 @@ export default function PlanesFlowPage() {
                   )}
 
                   <Button fullWidth size="lg" onClick={solicitar} loading={solicitando} disabled={solicitando}>
-                    {user ? (esPlanGrupal(sel.tipo, sel.personalId) ? 'Adquirir plan' : 'Solicitar este plan') : 'Continuar'}
+                    {user
+                      ? (sel.tipo === 'personal'
+                          ? 'Solicitar horario con el profesor'
+                          : (esPlanGrupal(sel.tipo, sel.personalId) ? 'Adquirir plan' : 'Solicitar este plan'))
+                      : (sel.tipo === 'personal' ? 'Continuar y solicitar horario' : 'Continuar')}
                   </Button>
                   {errorSolicitud && (
                     <p className="text-xs text-[var(--color-danger-crimson)] text-center mt-3">{errorSolicitud}</p>
                   )}
                   <p className="text-[11px] text-[var(--color-on-surface-variant)]/40 text-center mt-5">
                     {user
-                      ? 'Tu solicitud pasa a administración para aprobación del pago.'
+                      ? (sel.tipo === 'personal'
+                          ? 'Tu profesor recibirá la solicitud de inmediato para confirmar la disponibilidad.'
+                          : 'Tu solicitud pasa a administración para aprobación del pago.')
                       : 'Necesitas una cuenta para enviar tu solicitud. No perderás tu plan.'}
                   </p>
                 </div>
@@ -1331,7 +2198,9 @@ export default function PlanesFlowPage() {
                   <p className="text-sm text-[var(--color-on-surface-variant)]/70 max-w-sm mb-2 leading-relaxed">
                     {accionGrupo === 'unirse'
                       ? <>Tu código <span className="text-white font-bold">{codigoUnirse}</span> quedó guardado. Crea una cuenta o inicia sesión para unirte al grupo.</>
-                      : <>Tu plan <span className="text-white font-bold">{resumen.titulo}</span> quedó guardado. Crea una cuenta o inicia sesión para enviarlo a administración.</>}
+                      : sel.tipo === 'personal'
+                        ? <>Tu horario solicitado para <span className="text-white font-bold">{resumen.titulo}</span> quedó guardado. Crea una cuenta para enviárselo a tu profesor.</>
+                        : <>Tu plan <span className="text-white font-bold">{resumen.titulo}</span> quedó guardado. Crea una cuenta o inicia sesión para enviarlo a administración.</>}
                   </p>
                   <p className="label-caps text-[9px] text-[var(--color-primary-fixed)] mb-8">Tu progreso no se pierde</p>
 
@@ -1349,6 +2218,74 @@ export default function PlanesFlowPage() {
                   >
                     Seguir editando mi plan
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* PASO: SOLICITUD PERSONALIZADA ENVIADA AL PROFESOR */}
+            {stepKey === 'resumen' && solicitado && sel.tipo === 'personal' && !transaccionId && (
+              <div className="rounded-[2rem] liquid-glass p-8 md:p-12 text-center">
+                <div className="relative z-10 flex flex-col items-center">
+                  <motion.span
+                    initial={{ scale: 0.6, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ duration: 0.5, ease: [0.34, 1.4, 0.64, 1] }}
+                    className="w-20 h-20 rounded-full bg-[rgba(230,255,0,0.15)] border border-[rgba(230,255,0,0.4)] text-[var(--color-primary-fixed)] flex items-center justify-center mb-6 shadow-[0_0_30px_rgba(230,255,0,0.2)]"
+                  >
+                    <span className="material-symbols-outlined text-[40px]">calendar_month</span>
+                  </motion.span>
+                  <span className="label-caps text-[10px] text-[var(--color-primary-fixed)] mb-2">Solicitud enviada</span>
+                  <h2 className="font-display text-2xl md:text-3xl font-black text-white uppercase tracking-tight mb-4">
+                    ¡Solicitud de horario enviada!
+                  </h2>
+                  <p className="text-sm text-[var(--color-on-surface-variant)]/75 max-w-md mb-8 leading-relaxed">
+                    Hemos enviado tu propuesta de horario al profesor. Tan pronto como la acepte, te notificaremos y podrás realizar el pago para activar tus clases.
+                  </p>
+
+                  <div className="w-full max-w-md rounded-2xl border border-white/10 bg-white/[0.03] p-5 text-left mb-8 space-y-3">
+                    <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                      <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Plan</span>
+                      <span className="font-display font-bold text-white text-sm">{resumen.titulo}</span>
+                    </div>
+                    {profesorSel && (
+                      <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                        <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Profesor</span>
+                        <span className="text-sm text-white font-medium">
+                          {profesoresPersonal.find((p) => p.uid === profesorSel)?.nombre ?? 'Profesor seleccionado'}
+                        </span>
+                      </div>
+                    )}
+                    <div>
+                      <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1">Horarios solicitados</span>
+                      {filasHorario.map((fila, idx) => {
+                        const prof = profesoresPersonal.find((p) => p.uid === profesorSel)
+                        const f = prof?.franjas[fila.franjaIdx]
+                        if (!f) return null
+                        return (
+                          <p key={idx} className="text-xs text-[var(--color-on-surface-variant)]/80 flex items-center gap-1.5 py-0.5">
+                            <span className="material-symbols-outlined text-[13px] text-[var(--color-primary-fixed)]">check</span>
+                            {DIAS[f.dow]}: {fila.slot} – {sumarMinutos(fila.slot, DURACION_PERSONALIZADA_MIN)}
+                          </p>
+                        )
+                      })}
+                    </div>
+                    {direccionHorario && (
+                      <div className="border-t border-white/5 pt-2">
+                        <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1">Dirección</span>
+                        <p className="text-xs text-[var(--color-on-surface-variant)]/80">{direccionHorario}</p>
+                      </div>
+                    )}
+                    {precio.disponible && (
+                      <div className="border-t border-white/5 pt-3 flex items-center justify-between">
+                        <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Total a pagar tras confirmación</span>
+                        <span className="font-display font-black text-[var(--color-primary-fixed)] text-base">{fmtCOP(precio.total)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <Link href="/dashboard" className="w-full max-w-xs">
+                    <Button fullWidth size="lg">Ir al Dashboard</Button>
+                  </Link>
                 </div>
               </div>
             )}

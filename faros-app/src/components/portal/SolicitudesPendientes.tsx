@@ -129,7 +129,12 @@ export function SolicitudesPendientes() {
         {solicitudes.map((s) => (
           <div key={s.id} className="p-4 rounded-2xl border border-white/5 bg-white/[0.03]">
             <div className="flex items-start justify-between gap-3 mb-1">
-              <p className="font-display font-black text-white text-sm uppercase tracking-tight">{s.nombreAlumno}</p>
+              <div>
+                <p className="font-display font-black text-white text-sm uppercase tracking-tight">{s.nombreAlumno}</p>
+                <p className="text-xs text-[var(--color-primary-fixed)] font-medium">
+                  {s.nombrePlan || (s.suscripcionId ? 'Plan Personalizado' : 'Solicitud previa al pago')}
+                </p>
+              </div>
               <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 shrink-0">
                 {s.personas} {s.personas === 1 ? 'persona' : 'personas'}
               </span>
@@ -141,12 +146,19 @@ export function SolicitudesPendientes() {
                 </p>
               ))}
             </div>
-            <p className="flex items-center gap-1 text-xs text-[var(--color-on-surface-variant)]/60 mb-3">
+            <p className="flex items-center gap-1 text-xs text-[var(--color-on-surface-variant)]/60 mb-2">
               <span className="material-symbols-outlined text-[14px]">location_on</span>
               {s.direccion}
             </p>
             {s.mensaje && (
-              <p className="text-xs text-[var(--color-on-surface-variant)]/50 italic mb-3">&ldquo;{s.mensaje}&rdquo;</p>
+              <p className="text-xs text-[var(--color-on-surface-variant)]/50 italic mb-2">&ldquo;{s.mensaje}&rdquo;</p>
+            )}
+
+            {!s.suscripcionId && (
+              <div className="rounded-xl border border-[rgba(230,255,0,0.2)] bg-[rgba(230,255,0,0.05)] px-3 py-2 text-xs text-[var(--color-on-surface-variant)]/80 mb-3 flex items-center gap-2">
+                <span className="material-symbols-outlined text-[16px] text-[var(--color-primary-fixed)] shrink-0">info</span>
+                <span>Al aceptar, el alumno podrá pagar su plan para activar las clases.</span>
+              </div>
             )}
 
             {error?.id === s.id && (
