@@ -10,7 +10,7 @@ import type {
   Usuario, Catalogo, Plan, Suscripcion, Transaccion,
   Clase, Asistencia, Movimiento, Categoria, UserRole,
   Sede, Grupo, Tarifas, RutinaVirtual, SesionVirtual,
-  Sugerencia, PerfilPublico,
+  Sugerencia, PerfilPublico, SuscripcionActiva, FranjaDisponibilidad,
 } from './types'
 
 // ── Utilidades internas ──────────────────────────────────────
@@ -86,6 +86,18 @@ export async function updateFotoPerfil(uid: string, url: string): Promise<void> 
   await updateDoc(doc(db, 'usuarios', uid), { foto_perfil: url })
 }
 
+export async function actualizarDisponibilidadProfesor(
+  uid: string,
+  disponibilidad: FranjaDisponibilidad[],
+): Promise<void> {
+  const [{ db }, { doc, updateDoc }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  await updateDoc(doc(db, 'usuarios', uid), {
+    disponibilidadPersonal: disponibilidad,
+  })
+}
+
 // ── catalogo ─────────────────────────────────────────────────
 
 export async function getCatalogo(): Promise<Catalogo[]> {
@@ -131,6 +143,107 @@ export async function getSuscripcionesUsuario(usuarioId: string): Promise<Suscri
   return snap.docs.map(docToId<Suscripcion>)
 }
 
+/**
+ * Permite a un administrador modificar la fecha de vencimiento, sesiones restantes
+ * y estado de una suscripción activa/vencida directamente desde el panel de administración.
+ * Sincroniza atómicamente:
+ * 1. suscripciones/{suscripcionId}
+ * 2. usuarios/{usuarioId}.suscripcionesActivas[suscripcionId] (y suscripcionActiva legacy)
+ * 3. grupos_personalizados/{grupoId} si el plan tiene un grupo asociado
+ */
+export async function actualizarSuscripcionAdmin(params: {
+  usuarioId: string
+  suscripcionId: string
+  fechaVencimiento: number
+  sesionesRestantes?: number
+  estado?: 'activa' | 'vencida'
+}): Promise<void> {
+  const [{ db }, { doc, getDoc, writeBatch }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+
+  const { usuarioId, suscripcionId, fechaVencimiento, sesionesRestantes, estado } = params
+  const now = Date.now()
+  const nuevoEstado = estado ?? (fechaVencimiento > now ? 'activa' : 'vencida')
+
+  const batch = writeBatch(db)
+
+  // 1. suscripciones/{suscripcionId}
+  const suscRef = doc(db, 'suscripciones', suscripcionId)
+  const suscSnap = await getDoc(suscRef)
+
+  const updateSuscPayload: Record<string, any> = {
+    fecha_vencimiento: fechaVencimiento,
+    estado: nuevoEstado,
+    actualizadoEn: now,
+  }
+  if (typeof sesionesRestantes === 'number') {
+    updateSuscPayload.sesiones_restantes = sesionesRestantes
+  }
+  if (suscSnap.exists()) {
+    batch.update(suscRef, updateSuscPayload)
+  }
+
+  // 2. usuarios/{usuarioId}
+  const userRef = doc(db, 'usuarios', usuarioId)
+  const userSnap = await getDoc(userRef)
+  if (userSnap.exists()) {
+    const userData = userSnap.data()
+    const updateUserPayload: Record<string, any> = {}
+
+    const entryExistente = userData.suscripcionesActivas?.[suscripcionId]
+    if (entryExistente) {
+      updateUserPayload[`suscripcionesActivas.${suscripcionId}.fechaVencimiento`] = fechaVencimiento
+      updateUserPayload[`suscripcionesActivas.${suscripcionId}.estado`] = nuevoEstado
+      if (typeof sesionesRestantes === 'number') {
+        updateUserPayload[`suscripcionesActivas.${suscripcionId}.sesionesRestantes`] = sesionesRestantes
+      }
+    }
+
+    if (userData.suscripcionActiva?.suscripcionId === suscripcionId) {
+      updateUserPayload['suscripcionActiva.fechaVencimiento'] = fechaVencimiento
+      updateUserPayload['suscripcionActiva.estado'] = nuevoEstado
+      if (typeof sesionesRestantes === 'number') {
+        updateUserPayload['suscripcionActiva.sesionesRestantes'] = sesionesRestantes
+      }
+    }
+
+    if (!entryExistente && suscSnap.exists()) {
+      const sData = suscSnap.data()
+      const nuevaEntrada: SuscripcionActiva = {
+        suscripcionId,
+        planId: sData.planId ?? '',
+        nombrePlan: sData.nombre_plan ?? 'Plan',
+        sesionesRestantes: typeof sesionesRestantes === 'number' ? sesionesRestantes : (sData.sesiones_restantes ?? 0),
+        sesionesCompradas: sData.sesiones_compradas ?? 0,
+        fechaVencimiento,
+        estado: nuevoEstado,
+        tipo: sData.seleccion?.tipo,
+        grupoId: sData.grupoId ?? null,
+      }
+      updateUserPayload[`suscripcionesActivas.${suscripcionId}`] = nuevaEntrada
+      if (!userData.suscripcionActiva || userData.suscripcionActiva.suscripcionId === suscripcionId) {
+        updateUserPayload.suscripcionActiva = nuevaEntrada
+      }
+    }
+
+    if (Object.keys(updateUserPayload).length > 0) {
+      batch.update(userRef, updateUserPayload)
+    }
+
+    const grupoId = entryExistente?.grupoId ?? suscSnap.data()?.grupoId
+    if (grupoId) {
+      const grupoRef = doc(db, 'grupos_personalizados', grupoId)
+      batch.update(grupoRef, {
+        fechaVencimiento,
+        actualizadoEn: now,
+      })
+    }
+  }
+
+  await batch.commit()
+}
+
 // ── transacciones ────────────────────────────────────────────
 
 export async function getTransacciones(estado?: Transaccion['estado']): Promise<Transaccion[]> {
@@ -167,7 +280,7 @@ function generarCodigoGrupo(): string {
 export async function aprobarTransaccion(
   transaccionId: string,
   adminUid: string,
-  opts?: { montoOverride?: number; diasOverride?: number },
+  opts?: { montoOverride?: number; diasOverride?: number; fechaVencimientoOverride?: number },
 ): Promise<void> {
   const [{ db }, { doc, collection, runTransaction }] = await Promise.all([
     getFirebase(), import('firebase/firestore'),
@@ -205,7 +318,7 @@ export async function aprobarTransaccion(
 
     const sesiones = plantilla?.sesiones_incluidas ?? sesionesDelPlan(sel)
     const dias = opts?.diasOverride ?? plantilla?.duracion_dias ?? duracionDiasDelPlan(sel)
-    const fechaVencimiento = now + dias * 86_400_000
+    const fechaVencimiento = opts?.fechaVencimientoOverride ?? (now + dias * 86_400_000)
     const monto = Number.isFinite(opts?.montoOverride) ? (opts!.montoOverride as number) : t.monto
     const resumen = resumenPlan(sel)
     const nombrePlan = plantilla?.nombre ?? t.nombre_plan ?? resumen.titulo
@@ -426,197 +539,53 @@ export async function aprobarTransaccion(
   // Si la transacción proviene de una solicitud personalizada con horario ya
   // aceptado por el profesor, generar las clases reales ahora que el pago está aprobado.
   if (solicitudIdVinculada) {
-    activarClasesDeSolicitud(solicitudIdVinculada, suscripcionIdNueva, fechaVencimientoNueva).catch((err) => {
-      console.error('[aprobarTransaccion] no se pudo activar clases de solicitud personalizada', err)
-    })
+    await activarClasesDeSolicitud(solicitudIdVinculada, suscripcionIdNueva, fechaVencimientoNueva)
   } else if (selAprobada?.tipo === 'personal') {
     // Renovación de clase personalizada: si el alumno ya tenía una franja
     // ACEPTADA, extender las clases generadas hasta la nueva fecha de
     // vencimiento.
-    extenderClasesPersonalizadas(usuarioIdAprobado, fechaVencimientoNueva).catch((err) => {
-      console.error('[aprobarTransaccion] no se pudo extender clases personalizadas', err)
-    })
+    await extenderClasesPersonalizadas(usuarioIdAprobado, fechaVencimientoNueva)
   }
 }
 
 async function extenderClasesPersonalizadas(alumnoId: string, hastaTs: number): Promise<void> {
-  const [{ db }, { collection, query, where, orderBy, limit, getDocs, getDoc, writeBatch, doc }] = await Promise.all([
-    getFirebase(), import('firebase/firestore'),
-  ])
-  const { ocurrenciasSemanales, normalizarFranjas } = await import('./recurrencia')
+  const { getAuth } = await import('firebase/auth')
+  const token = await getAuth().currentUser?.getIdToken()
+  if (!token) throw new Error('No autenticado para extender clases personalizadas')
 
-  const solSnap = await getDocs(
-    query(
-      collection(db, 'solicitudes_personalizadas'),
-      where('alumnoId', '==', alumnoId),
-      where('estado', '==', 'aceptada'),
-      orderBy('respondidoEn', 'desc'),
-      limit(1),
-    ),
-  )
-  if (solSnap.empty) return
-  const solRef = solSnap.docs[0].ref
-  const sol = solSnap.docs[0].data()
-
-  // Modalidades grupales: inscribir a TODO el grupo, no solo al jefe que
-  // renovó — mismo criterio que /api/personalizadas/[id]/aceptar.
-  let estudiantesInscritos = [alumnoId]
-  let cupoMaximo = sol.personas ?? 1
-  if (sol.grupoId) {
-    const grupoSnap = await getDoc(doc(db, 'grupos_personalizados', sol.grupoId))
-    if (grupoSnap.exists()) {
-      const grupo = grupoSnap.data()
-      estudiantesInscritos = (grupo.miembros ?? []).map((m: { uid: string }) => m.uid)
-      cupoMaximo = grupo.personasMax ?? cupoMaximo
-    }
-  }
-
-  const franjas = normalizarFranjas(sol)
-  if (franjas.length === 0) return
-
-  const desde = new Date(Math.max(Date.now(), sol.rangoGeneradoHasta ?? 0))
-  if (desde.getTime() >= hastaTs) return
-
-  // Anti-choque contra clases reales del profesor en el rango nuevo
-  // (grupales o personalizadas de otros alumnos).
-  // orderBy explícito para reutilizar el índice [instructor_id ASC,
-  // fecha_hora_inicio DESC] ya existente — sin esto Firestore exige un
-  // índice ASC nuevo (ver mismo fix en .../[id]/aceptar/route.ts).
-  const clasesSnap = await getDocs(
-    query(
-      collection(db, 'clases'),
-      where('instructor_id', '==', sol.profesorId),
-      where('fecha_hora_inicio', '>=', desde.getTime()),
-      where('fecha_hora_inicio', '<', hastaTs),
-      orderBy('fecha_hora_inicio', 'desc'),
-    ),
-  )
-  const ocupadas = clasesSnap.docs
-    .map((d) => d.data())
-    .filter((c) => c.estado !== 'cancelada')
-    .map((c) => new Date(c.fecha_hora_inicio).getDay())
-  if (franjas.some((f) => ocupadas.includes(f.dow))) {
-    console.error('[extenderClasesPersonalizadas] choque de horario al renovar, no se generaron clases', { alumnoId, solId: solRef.id })
-    return
-  }
-
-  const batch = writeBatch(db)
-  const nuevosIds: string[] = []
-  for (const f of franjas) {
-    const ocurrencias = ocurrenciasSemanales(f.dow, f.horaInicio, f.horaFin, desde, hastaTs)
-    for (const oc of ocurrencias) {
-      const claseRef = doc(collection(db, 'clases'))
-      batch.set(claseRef, {
-        claseId: claseRef.id,
-        catalogo_codigo: 'personalizada',
-        nombre_clase: 'Clase personalizada',
-        instructor_id: sol.profesorId,
-        sede: '',
-        fecha_hora_inicio: oc.inicio,
-        fecha_hora_fin: oc.fin,
-        cupo_maximo: cupoMaximo,
-        estudiantes_inscritos: estudiantesInscritos,
-        estado: 'programada',
-        creadoEn: Date.now(),
-        actualizadoEn: Date.now(),
-      })
-      nuevosIds.push(claseRef.id)
-    }
-  }
-  if (nuevosIds.length === 0) return
-  batch.update(solRef, {
-    clasesGeneradas: [...(sol.clasesGeneradas ?? []), ...nuevosIds],
-    rangoGeneradoHasta: hastaTs,
+  const res = await fetch('/api/personalizadas/extender', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ alumnoId, hastaTs }),
   })
-  await batch.commit()
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || `Error ${res.status} al extender clases personalizadas`)
+  }
 }
 
 async function activarClasesDeSolicitud(solicitudId: string, suscripcionId: string, hastaTs: number): Promise<void> {
-  const [{ db }, { collection, getDoc, doc, writeBatch }] = await Promise.all([
-    getFirebase(), import('firebase/firestore'),
-  ])
-  const { ocurrenciasSemanales, normalizarFranjas } = await import('./recurrencia')
+  const { getAuth } = await import('firebase/auth')
+  const token = await getAuth().currentUser?.getIdToken()
+  if (!token) throw new Error('No autenticado para activar clases de la solicitud')
 
-  const solRef = doc(db, 'solicitudes_personalizadas', solicitudId)
-  const solSnap = await getDoc(solRef)
-  if (!solSnap.exists()) return
-  const sol = solSnap.data()
-  if (sol.estado !== 'horario_aceptado') return
-
-  let estudiantesInscritos = [sol.alumnoId]
-  let cupoMaximo = sol.personas ?? 1
-  if (sol.grupoId) {
-    const grupoSnap = await getDoc(doc(db, 'grupos_personalizados', sol.grupoId))
-    if (grupoSnap.exists()) {
-      const grupo = grupoSnap.data()
-      estudiantesInscritos = (grupo.miembros ?? []).map((m: { uid: string }) => m.uid)
-      cupoMaximo = grupo.personasMax ?? cupoMaximo
-    }
-  }
-
-  const franjas = normalizarFranjas(sol)
-  if (franjas.length === 0) return
-
-  const ahora = Date.now()
-  const desde = new Date(ahora)
-  if (desde.getTime() >= hastaTs) return
-
-  const batch = writeBatch(db)
-  const nuevosIds: string[] = []
-  const nombreClase = `Personalizada — ${sol.nombreAlumno ?? 'Alumno'}`
-
-  for (const f of franjas) {
-    const ocurrencias = ocurrenciasSemanales(f.dow, f.horaInicio, f.horaFin, desde, hastaTs)
-    for (const oc of ocurrencias) {
-      const claseRef = doc(collection(db, 'clases'))
-      batch.set(claseRef, {
-        claseId: claseRef.id,
-        catalogo_codigo: 'personalizada',
-        nombre_clase: nombreClase,
-        instructor_id: sol.profesorId,
-        sede: '',
-        direccion: sol.direccion ?? null,
-        fecha_hora_inicio: oc.inicio,
-        fecha_hora_fin: oc.fin,
-        cupo_maximo: cupoMaximo,
-        estudiantes_inscritos: estudiantesInscritos,
-        estado: 'programada',
-        creadoEn: ahora,
-        actualizadoEn: ahora,
-      })
-      nuevosIds.push(claseRef.id)
-    }
-  }
-
-  batch.update(solRef, {
-    estado: 'aceptada',
-    suscripcionId,
-    clasesGeneradas: nuevosIds,
-    rangoGeneradoHasta: hastaTs,
+  const res = await fetch(`/api/personalizadas/${solicitudId}/activar`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ suscripcionId, hastaTs }),
   })
 
-  // Canal de mensajería del grupo
-  const { canalGrupo } = await import('./mensajes')
-  const canalRef = doc(db, 'mensajes', canalGrupo(nombreClase))
-  batch.set(canalRef, {
-    tipo: 'grupo',
-    nombre: nombreClase,
-    participantes: [...estudiantesInscritos, sol.profesorId],
-    actualizadoEn: ahora,
-  }, { merge: true })
-
-  // Notificar al profesor
-  const notifRef = doc(collection(db, 'notificaciones'))
-  batch.set(notifRef, notifPayload({
-    destinatarioId: sol.profesorId,
-    tipo: 'plan_aprobado',
-    titulo: 'Alumno confirmado',
-    mensaje: `El pago de ${sol.nombreAlumno ?? 'un alumno'} fue aprobado. Las clases ya están en tu calendario.`,
-    enlace: '/portal',
-    actorId: sol.alumnoId,
-  }))
-
-  await batch.commit()
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}))
+    throw new Error(data.error || `Error ${res.status} al activar clases de la solicitud`)
+  }
 }
 
 export async function rechazarTransaccion(
@@ -648,6 +617,17 @@ export async function getClasesProfesor(instructorId: string): Promise<Clase[]> 
   )
   const snap = await getDocs(q)
   return snap.docs.map(docToId<Clase>)
+}
+
+/** Todas las clases ordenadas cronológicamente (para supervisión de admin). */
+export async function getTodasClases(): Promise<Clase[]> {
+  const [{ db }, { collection, getDocs }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  const snap = await getDocs(collection(db, 'clases'))
+  return snap.docs
+    .map(docToId<Clase>)
+    .sort((a, b) => (b.fecha_hora_inicio ?? 0) - (a.fecha_hora_inicio ?? 0))
 }
 
 /** Clases (sesiones) donde el alumno está inscrito, programadas o en curso. */

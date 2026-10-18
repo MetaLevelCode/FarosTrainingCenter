@@ -51,9 +51,16 @@ export interface SuscripcionActiva {
 
 /** Todas las entradas activas/vencidas del usuario, más próximas a vencer primero. */
 export function listaSuscripciones(
-  u: Pick<Usuario, 'suscripcionesActivas'> | null | undefined,
+  u: (Pick<Usuario, 'suscripcionesActivas'> & { suscripcionActiva?: SuscripcionActiva | null }) | null | undefined,
 ): SuscripcionActiva[] {
-  return Object.values(u?.suscripcionesActivas ?? {}).sort((a, b) => b.fechaVencimiento - a.fechaVencimiento)
+  const activas = u?.suscripcionesActivas
+  if (activas && Object.keys(activas).length > 0) {
+    return Object.values(activas).sort((a, b) => b.fechaVencimiento - a.fechaVencimiento)
+  }
+  if (u?.suscripcionActiva?.suscripcionId) {
+    return [u.suscripcionActiva]
+  }
+  return []
 }
 
 /** La entrada tipo:'personal' que matchea combinacionId (NP vs AFP) — o la primera si no se especifica. */

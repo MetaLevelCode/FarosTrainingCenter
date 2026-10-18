@@ -7,16 +7,33 @@
 // ============================================================
 
 import { useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'motion/react'
 import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
 import { Card, Badge, Button } from '@/components/ui'
-import { getUsuarios, setUsuarioActivo, setUsuarioRol } from '@/lib/firestore'
+import {
+  getUsuarios,
+  setUsuarioActivo,
+  setUsuarioRol,
+  actualizarSuscripcionAdmin,
+  actualizarDisponibilidadProfesor,
+} from '@/lib/firestore'
 import { listaSuscripciones } from '@/lib/types'
-import type { Usuario, UserRole } from '@/lib/types'
+import {
+  fechaIsoColombia,
+  isoAFechaVencimientoColombia,
+  finDeMesColombia,
+  toColombiaDate,
+  fromColombiaComponents,
+} from '@/lib/recurrencia'
+import type { Usuario, UserRole, SuscripcionActiva, FranjaDisponibilidad } from '@/lib/types'
 
 const EASE = [0.22, 1, 0.36, 1] as const
+
+const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
+const DIAS_ABR = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb']
 
 function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: number }) {
   return (
@@ -28,7 +45,7 @@ function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: nu
   )
 }
 
-type FiltroRol = 'todos' | 'estudiante' | 'profesor'
+type FiltroRol = 'todos' | 'estudiante' | 'profesor' | 'suspendidos'
 
 function ini(u: Usuario) {
   return `${u.nombres.charAt(0)}${u.apellidos.charAt(0)}`.toUpperCase()
@@ -46,6 +63,29 @@ export default function UsuariosPage() {
   const [busqueda, setBusqueda] = useState('')
   const [selectedUser, setSelectedUser] = useState<Usuario & { activo?: boolean } | null>(null)
 
+  // Estado para edición de vigencia/sesiones de suscripción
+  const [editandoSuscripcionId, setEditandoSuscripcionId] = useState<string | null>(null)
+  const [editFecha, setEditFecha] = useState<string>('')
+  const [editSesiones, setEditSesiones] = useState<number>(0)
+  const [editEstado, setEditEstado] = useState<'activa' | 'vencida'>('activa')
+  const [guardandoSuscripcion, setGuardandoSuscripcion] = useState(false)
+  const [suscripcionMensaje, setSuscripcionMensaje] = useState<{ tipo: 'ok' | 'error'; texto: string } | null>(null)
+
+  // Estado para disponibilidad de profesores
+  const [franjasProfesor, setFranjasProfesor] = useState<FranjaDisponibilidad[]>([])
+  const [nuevoDow, setNuevoDow] = useState(1)
+  const [nuevoInicio, setNuevoInicio] = useState('14:00')
+  const [nuevoFin, setNuevoFin] = useState('16:00')
+  const [guardandoDisponibilidad, setGuardandoDisponibilidad] = useState(false)
+  const [disponibilidadMensaje, setDisponibilidadMensaje] = useState<{ tipo: 'ok' | 'error'; texto: string } | null>(null)
+
+  useEffect(() => {
+    if (selectedUser?.rol === 'profesor') {
+      setFranjasProfesor(selectedUser.disponibilidadPersonal ?? [])
+      setDisponibilidadMensaje(null)
+    }
+  }, [selectedUser])
+
   useEffect(() => {
     getUsuarios()
       .then((us) => {
@@ -58,7 +98,10 @@ export default function UsuariosPage() {
   const visibles = useMemo(() => {
     const q = busqueda.trim().toLowerCase()
     return usuarios.filter((u) => {
-      const okRol = rol === 'todos' || u.rol === rol
+      let okRol = true
+      if (rol === 'todos') okRol = true
+      else if (rol === 'suspendidos') okRol = u.activo === false
+      else okRol = u.rol === rol
       const nombre = nombreCompleto(u).toLowerCase()
       const okQ = !q || nombre.includes(q) || u.cedula?.includes(q) || u.email.includes(q)
       return okRol && okQ
@@ -68,6 +111,47 @@ export default function UsuariosPage() {
   const totalEstudiantes = usuarios.filter((u) => u.rol === 'estudiante').length
   const totalProfesores = usuarios.filter((u) => u.rol === 'profesor').length
   const suspendidos = usuarios.filter((u) => u.activo === false).length
+
+  function agregarFranjaProfesor() {
+    setDisponibilidadMensaje(null)
+    if (nuevoInicio >= nuevoFin) {
+      setDisponibilidadMensaje({ tipo: 'error', texto: 'La hora de inicio debe ser anterior a la de fin.' })
+      return
+    }
+    const yaExiste = franjasProfesor.some((f) => f.dow === nuevoDow && f.horaInicio < nuevoFin && nuevoInicio < f.horaFin)
+    if (yaExiste) {
+      setDisponibilidadMensaje({ tipo: 'error', texto: 'Esa franja se solapa con una que ya agregaste.' })
+      return
+    }
+    setFranjasProfesor((prev) =>
+      [...prev, { dow: nuevoDow, horaInicio: nuevoInicio, horaFin: nuevoFin }]
+        .sort((a, b) => a.dow - b.dow || a.horaInicio.localeCompare(b.horaInicio))
+    )
+  }
+
+  function quitarFranjaProfesor(i: number) {
+    setFranjasProfesor((prev) => prev.filter((_, idx) => idx !== i))
+  }
+
+  async function guardarDisponibilidadProfesor() {
+    if (!selectedUser) return
+    setGuardandoDisponibilidad(true)
+    setDisponibilidadMensaje(null)
+    try {
+      await actualizarDisponibilidadProfesor(selectedUser.uid, franjasProfesor)
+      setSelectedUser((prev) => (prev ? { ...prev, disponibilidadPersonal: franjasProfesor } : null))
+      setUsuarios((prev) =>
+        prev.map((u) => (u.uid === selectedUser.uid ? { ...u, disponibilidadPersonal: franjasProfesor } : u))
+      )
+      setDisponibilidadMensaje({ tipo: 'ok', texto: '¡Disponibilidad guardada correctamente!' })
+      setTimeout(() => setDisponibilidadMensaje(null), 2500)
+    } catch (e: any) {
+      console.error('Error al guardar disponibilidad:', e)
+      setDisponibilidadMensaje({ tipo: 'error', texto: e?.message ?? 'No se pudo guardar la disponibilidad.' })
+    } finally {
+      setGuardandoDisponibilidad(false)
+    }
+  }
 
   async function toggleActivo(uid: string) {
     const u = usuarios.find((x) => x.uid === uid)
@@ -106,6 +190,132 @@ export default function UsuariosPage() {
     }
   }
 
+  function iniciarEdicionSuscripcion(s: SuscripcionActiva) {
+    setEditandoSuscripcionId(s.suscripcionId)
+    setEditFecha(fechaIsoColombia(s.fechaVencimiento))
+    setEditSesiones(s.sesionesRestantes ?? 0)
+    setEditEstado(s.estado ?? (s.fechaVencimiento > Date.now() ? 'activa' : 'vencida'))
+    setSuscripcionMensaje(null)
+  }
+
+  function cancelarEdicionSuscripcion() {
+    setEditandoSuscripcionId(null)
+    setSuscripcionMensaje(null)
+  }
+
+  function setFinDeMesActual() {
+    const ts = finDeMesColombia()
+    setEditFecha(fechaIsoColombia(ts))
+  }
+
+  function sumarDiasAFecha(dias: number) {
+    const ahora = Date.now()
+    const nuevoTs = ahora + dias * 86_400_000
+    setEditFecha(fechaIsoColombia(nuevoTs))
+  }
+
+  function setFinDeMesSiguiente() {
+    const hoy = toColombiaDate(Date.now())
+    const y = hoy.getUTCFullYear()
+    const m = hoy.getUTCMonth() + 1
+    const ultimoDia = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+    const ts = fromColombiaComponents(y, m, ultimoDia, 23, 59) + 59_999
+    setEditFecha(fechaIsoColombia(ts))
+  }
+
+  async function guardarEdicionSuscripcion(s: SuscripcionActiva) {
+    if (!selectedUser) return
+    if (!editFecha) {
+      setSuscripcionMensaje({ tipo: 'error', texto: 'Debes seleccionar una fecha de vencimiento.' })
+      return
+    }
+
+    const nuevaFechaVencimiento = isoAFechaVencimientoColombia(editFecha)
+    const nuevasSesiones = Math.max(0, Number(editSesiones) || 0)
+    const nuevoEstado = editEstado
+
+    setGuardandoSuscripcion(true)
+    setSuscripcionMensaje(null)
+    try {
+      await actualizarSuscripcionAdmin({
+        usuarioId: selectedUser.uid,
+        suscripcionId: s.suscripcionId,
+        fechaVencimiento: nuevaFechaVencimiento,
+        sesionesRestantes: nuevasSesiones,
+        estado: nuevoEstado,
+      })
+
+      // Actualizar selectedUser en memoria
+      setSelectedUser((prev) => {
+        if (!prev) return null
+        const activas = { ...(prev.suscripcionesActivas ?? {}) }
+        if (activas[s.suscripcionId]) {
+          activas[s.suscripcionId] = {
+            ...activas[s.suscripcionId],
+            fechaVencimiento: nuevaFechaVencimiento,
+            sesionesRestantes: nuevasSesiones,
+            estado: nuevoEstado,
+          }
+        }
+        let legacy = prev.suscripcionActiva
+        if (legacy?.suscripcionId === s.suscripcionId) {
+          legacy = {
+            ...legacy,
+            fechaVencimiento: nuevaFechaVencimiento,
+            sesionesRestantes: nuevasSesiones,
+            estado: nuevoEstado,
+          }
+        }
+        return {
+          ...prev,
+          suscripcionesActivas: activas,
+          suscripcionActiva: legacy,
+        }
+      })
+
+      // Actualizar lista usuarios en memoria para reflejarlo en la tabla principal
+      setUsuarios((prev) =>
+        prev.map((u) => {
+          if (u.uid !== selectedUser.uid) return u
+          const activas = { ...(u.suscripcionesActivas ?? {}) }
+          if (activas[s.suscripcionId]) {
+            activas[s.suscripcionId] = {
+              ...activas[s.suscripcionId],
+              fechaVencimiento: nuevaFechaVencimiento,
+              sesionesRestantes: nuevasSesiones,
+              estado: nuevoEstado,
+            }
+          }
+          let legacy = u.suscripcionActiva
+          if (legacy?.suscripcionId === s.suscripcionId) {
+            legacy = {
+              ...legacy,
+              fechaVencimiento: nuevaFechaVencimiento,
+              sesionesRestantes: nuevasSesiones,
+              estado: nuevoEstado,
+            }
+          }
+          return {
+            ...u,
+            suscripcionesActivas: activas,
+            suscripcionActiva: legacy,
+          }
+        })
+      )
+
+      setSuscripcionMensaje({ tipo: 'ok', texto: '¡Plan actualizado correctamente!' })
+      setTimeout(() => {
+        setEditandoSuscripcionId(null)
+        setSuscripcionMensaje(null)
+      }, 1200)
+    } catch (e: any) {
+      console.error('Error al actualizar suscripción:', e)
+      setSuscripcionMensaje({ tipo: 'error', texto: e?.message ?? 'No se pudo actualizar el plan.' })
+    } finally {
+      setGuardandoSuscripcion(false)
+    }
+  }
+
   return (
     <GuardedShell authorized={authorized} loading={loading} title="Usuarios">
       <div className="space-y-8">
@@ -121,28 +331,84 @@ export default function UsuariosPage() {
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { label: 'Total', value: String(usuarios.length), tone: 'white' },
-            { label: 'Estudiantes', value: String(totalEstudiantes), tone: 'white' },
-            { label: 'Profesores', value: String(totalProfesores), tone: 'primary' },
-            { label: 'Suspendidos', value: String(suspendidos), tone: 'danger' },
-          ].map((s, i) => (
-            <Reveal key={s.label} delay={0.05 * i}>
-              <Card>
-                <p className={`font-display text-3xl font-black leading-none ${
-                  s.tone === 'primary' ? 'text-[var(--color-primary-fixed)]'
-                  : s.tone === 'danger' ? 'text-[var(--color-danger-crimson)]' : 'text-white'
-                }`}>{s.value}</p>
-                <p className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 mt-2">{s.label}</p>
-              </Card>
-            </Reveal>
-          ))}
+            { id: 'todos', label: 'Total', value: String(usuarios.length), tone: 'white' },
+            { id: 'estudiante', label: 'Estudiantes', value: String(totalEstudiantes), tone: 'white' },
+            { id: 'profesor', label: 'Profesores', value: String(totalProfesores), tone: 'primary' },
+            { id: 'suspendidos', label: 'Suspendidos', value: String(suspendidos), tone: 'danger' },
+          ].map((s, i) => {
+            const isSelected = rol === s.id
+            return (
+              <Reveal key={s.label} delay={0.05 * i}>
+                <button
+                  type="button"
+                  onClick={() => setRol(s.id as FiltroRol)}
+                  aria-pressed={isSelected}
+                  className={`w-full text-left rounded-3xl transition-all duration-300 focus:outline-none cursor-pointer group ${
+                    isSelected
+                      ? 'ring-2 ring-[var(--color-primary-fixed)] shadow-[0_0_25px_rgba(230,255,0,0.2)] scale-[1.02]'
+                      : 'hover:scale-[1.01]'
+                  }`}
+                >
+                  <Card
+                    hover
+                    className={`h-full transition-all duration-300 ${
+                      isSelected
+                        ? 'border-[var(--color-primary-fixed)]/60 bg-[rgba(230,255,0,0.06)]'
+                        : 'border-white/10 group-hover:border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <p
+                        className={`font-display text-3xl font-black leading-none ${
+                          s.tone === 'primary'
+                            ? 'text-[var(--color-primary-fixed)]'
+                            : s.tone === 'danger'
+                              ? 'text-[var(--color-danger-crimson)]'
+                              : 'text-white'
+                        }`}
+                      >
+                        {s.value}
+                      </p>
+                      {isSelected ? (
+                        <span className="w-2.5 h-2.5 rounded-full bg-[var(--color-primary-fixed)] shadow-[0_0_8px_#e6ff00]" />
+                      ) : (
+                        <span className="material-symbols-outlined text-[16px] text-white/20 group-hover:text-white/40 transition-colors">
+                          filter_alt
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between mt-2">
+                      <p
+                        className={`label-caps text-[9px] transition-colors ${
+                          isSelected
+                            ? 'text-[var(--color-primary-fixed)] font-bold'
+                            : 'text-[var(--color-on-surface-variant)]/50 group-hover:text-white/70'
+                        }`}
+                      >
+                        {s.label}
+                      </p>
+                      <span
+                        className={`text-[9px] font-black uppercase tracking-wider ${
+                          isSelected
+                            ? 'text-[var(--color-primary-fixed)]'
+                            : 'text-transparent group-hover:text-white/30'
+                        } transition-colors`}
+                      >
+                        {isSelected ? 'Activo' : 'Filtrar'}
+                      </span>
+                    </div>
+                  </Card>
+                </button>
+              </Reveal>
+            )
+          })}
         </div>
 
         <Reveal delay={0.16}>
           <Card padding="none" className="overflow-hidden">
             <div className="p-6 md:p-8 border-b border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white/[0.02]">
               <div className="flex p-1 bg-black/40 border border-white/10 rounded-xl w-fit" role="group" aria-label="Rol">
-                {([['todos', 'Todos'], ['estudiante', 'Estudiantes'], ['profesor', 'Profesores']] as const).map(([key, label]) => (
+                {([['todos', 'Todos'], ['estudiante', 'Estudiantes'], ['profesor', 'Profesores'], ['suspendidos', 'Suspendidos']] as const).map(([key, label]) => (
                   <button
                     key={key}
                     onClick={() => setRol(key)}
@@ -171,7 +437,7 @@ export default function UsuariosPage() {
               <table className="w-full text-left min-w-[760px]">
                 <thead className="bg-white/5">
                   <tr>
-                    {['Usuario', 'Cédula', 'Rol', 'Sede', 'Plan Activo', 'Estado', 'Acción'].map((h) => (
+                    {['Usuario', 'Cédula', 'Rol', 'Sede', 'Plan / Disponibilidad', 'Estado', 'Acción'].map((h) => (
                       <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Acción' ? 'text-right' : ''}`}>{h}</th>
                     ))}
                   </tr>
@@ -179,13 +445,13 @@ export default function UsuariosPage() {
                 <tbody className="divide-y divide-white/5">
                   {cargando ? (
                     <tr>
-                      <td colSpan={6} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/40">
+                      <td colSpan={7} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/40">
                         Cargando usuarios…
                       </td>
                     </tr>
                   ) : visibles.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
+                      <td colSpan={7} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
                         {usuarios.length === 0 ? 'No hay usuarios registrados aún.' : 'Ningún usuario coincide con la búsqueda.'}
                       </td>
                     </tr>
@@ -229,7 +495,24 @@ export default function UsuariosPage() {
                           <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/70">{u.sede || '—'}</span>
                         </td>
                         <td className="px-6 py-4">
-                          {listaSuscripciones(u).length > 0 ? (
+                          {u.rol === 'profesor' ? (
+                            u.disponibilidadPersonal && u.disponibilidadPersonal.length > 0 ? (
+                              <div>
+                                <span className="text-[11px] font-bold text-[var(--color-primary-fixed)] flex items-center gap-1.5">
+                                  <span className="material-symbols-outlined text-[15px]">event_available</span>
+                                  {u.disponibilidadPersonal.length} {u.disponibilidadPersonal.length === 1 ? 'franja' : 'franjas'}
+                                </span>
+                                <p className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/60 mt-0.5 truncate max-w-[170px]">
+                                  {[...new Set(u.disponibilidadPersonal.map((f) => DIAS_ABR[f.dow]))].join(', ')}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-[10px] text-[var(--color-on-surface-variant)]/40 italic flex items-center gap-1">
+                                <span className="material-symbols-outlined text-[13px]">event_busy</span>
+                                Sin disponibilidad
+                              </span>
+                            )
+                          ) : listaSuscripciones(u).length > 0 ? (
                             <div className="space-y-2">
                               {listaSuscripciones(u).map((s) => (
                                 <div key={s.suscripcionId}>
@@ -258,6 +541,16 @@ export default function UsuariosPage() {
                         <td className="px-6 py-4 text-right" onClick={(e) => e.stopPropagation()}>
                           {u.rol !== 'admin' && (
                             <div className="flex items-center gap-2 justify-end">
+                              {u.rol === 'profesor' && (
+                                <Link
+                                  href={`/portal/clases?profesor=${u.uid}`}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[rgba(230,255,0,0.08)] hover:bg-[rgba(230,255,0,0.18)] border border-[rgba(230,255,0,0.25)] text-[var(--color-primary-fixed)] text-[10px] font-bold transition-colors inline-flex items-center gap-1 shrink-0"
+                                  title="Ver clases y planes de este profesor"
+                                >
+                                  <span className="material-symbols-outlined text-[13px]">menu_book</span>
+                                  Clases & Planes
+                                </Link>
+                              )}
                               <select
                                 value={u.rol}
                                 onChange={(e) => cambiarRol(u.uid, e.target.value as UserRole)}
@@ -359,41 +652,283 @@ export default function UsuariosPage() {
                     </div>
                   </div>
 
-                  {/* Suscripción(es) — puede tener varias a la vez (ej.
-                      natación personalizada + actividad física) */}
-                  <div className="space-y-4">
-                    <h4 className="label-caps text-[10px] text-[var(--color-primary-fixed)] border-b border-[rgba(230,255,0,0.15)] pb-2">Plan(es) Activo(s)</h4>
-                    {listaSuscripciones(selectedUser).length > 0 ? (
-                      <div className="space-y-3">
-                        {listaSuscripciones(selectedUser).map((s) => (
-                          <div key={s.suscripcionId} className="bg-[rgba(230,255,0,0.03)] border border-[rgba(230,255,0,0.1)] rounded-2xl p-4">
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-white font-bold text-base">{s.nombrePlan}</span>
-                              <Badge variant={s.estado === 'activa' ? 'success' : 'danger'}>
-                                {s.estado === 'activa' ? 'Activo' : 'Vencido'}
-                              </Badge>
+                  {selectedUser.rol === 'profesor' ? (
+                    /* ── Disponibilidad Horaria de Profesor ── */
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between border-b border-[rgba(230,255,0,0.15)] pb-2">
+                        <h4 className="label-caps text-[10px] text-[var(--color-primary-fixed)]">
+                          Disponibilidad Horaria
+                        </h4>
+                        <Link
+                          href={`/portal/clases?profesor=${selectedUser.uid}`}
+                          className="text-[10px] font-bold text-[var(--color-primary-fixed)] hover:underline inline-flex items-center gap-1"
+                        >
+                          Ver clases y planes
+                          <span className="material-symbols-outlined text-[13px]">arrow_forward</span>
+                        </Link>
+                      </div>
+
+                      <p className="text-xs text-[var(--color-on-surface-variant)]/70">
+                        Franjas semanales fijas para clases personalizadas. Puedes consultarlas o modificarlas aquí directamente:
+                      </p>
+
+                      {franjasProfesor.length === 0 ? (
+                        <div className="bg-white/5 border border-white/10 rounded-2xl p-4 flex flex-col items-center justify-center py-6">
+                          <span className="material-symbols-outlined text-white/20 text-3xl mb-1">event_busy</span>
+                          <p className="text-xs text-white/60">Sin franjas de disponibilidad configuradas</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-[160px] overflow-y-auto pr-1">
+                          {franjasProfesor.map((f, i) => (
+                            <div key={i} className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl border border-white/10 bg-white/[0.03]">
+                              <div className="flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-[var(--color-primary-fixed)]" />
+                                <span className="text-xs font-bold text-white">{DIAS[f.dow]}</span>
+                                <span className="text-xs text-white/60">· {f.horaInicio} – {f.horaFin}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => quitarFranjaProfesor(i)}
+                                className="w-7 h-7 rounded-lg text-white/40 hover:text-[var(--color-danger-crimson)] hover:bg-white/5 flex items-center justify-center transition-colors cursor-pointer"
+                                title="Eliminar franja"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">close</span>
+                              </button>
                             </div>
-                            <div className="flex items-end gap-2 mt-4">
-                              <span className="font-display text-4xl font-black text-[var(--color-primary-fixed)] leading-none">
-                                {s.sesionesRestantes}
-                              </span>
-                              <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60 mb-1">
-                                / {s.sesionesCompradas || '—'} sesiones
-                              </span>
-                            </div>
-                            <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-3">
-                              Vence: <span className="text-white font-medium">{new Date(s.fechaVencimiento).toLocaleDateString('es-CO', { year: 'numeric', month: 'long', day: '2-digit' })}</span>
-                            </p>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Formulario para agregar franja */}
+                      <div className="bg-white/[0.02] border border-white/10 rounded-xl p-3 space-y-2.5">
+                        <p className="label-caps text-[9px] text-[var(--color-primary-fixed)] font-bold">Agregar franja de disponibilidad</p>
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="label-caps text-[8px] text-white/40 block mb-1">Día</label>
+                            <select
+                              value={nuevoDow}
+                              onChange={(e) => setNuevoDow(Number(e.target.value))}
+                              className="w-full bg-[#1a1a1a] border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--color-primary-fixed)] cursor-pointer"
+                            >
+                              {DIAS.map((d, i) => <option key={i} value={i}>{d}</option>)}
+                            </select>
                           </div>
-                        ))}
+                          <div>
+                            <label className="label-caps text-[8px] text-white/40 block mb-1">Desde</label>
+                            <input
+                              type="time"
+                              value={nuevoInicio}
+                              onChange={(e) => setNuevoInicio(e.target.value)}
+                              className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--color-primary-fixed)]"
+                            />
+                          </div>
+                          <div>
+                            <label className="label-caps text-[8px] text-white/40 block mb-1">Hasta</label>
+                            <input
+                              type="time"
+                              value={nuevoFin}
+                              onChange={(e) => setNuevoFin(e.target.value)}
+                              className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--color-primary-fixed)]"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="button"
+                            onClick={agregarFranjaProfesor}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                          >
+                            + Agregar a la lista
+                          </button>
+                        </div>
                       </div>
-                    ) : (
-                      <div className="bg-white/5 border border-white/10 rounded-2xl p-4 flex flex-col items-center justify-center py-8">
-                        <span className="material-symbols-outlined text-white/20 text-4xl mb-2">fitness_center</span>
-                        <p className="text-sm font-medium text-white/60">Sin suscripción activa</p>
-                      </div>
-                    )}
-                  </div>
+
+                      {disponibilidadMensaje && (
+                        <p className={`text-[11px] font-semibold ${
+                          disponibilidadMensaje.tipo === 'ok' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                        }`}>
+                          {disponibilidadMensaje.texto}
+                        </p>
+                      )}
+
+                      <Button
+                        size="sm"
+                        loading={guardandoDisponibilidad}
+                        onClick={guardarDisponibilidadProfesor}
+                        fullWidth
+                      >
+                        Guardar disponibilidad
+                      </Button>
+                    </div>
+                  ) : (
+                    /* Suscripción(es) — puede tener varias a la vez (ej.
+                        natación personalizada + actividad física) */
+                    <div className="space-y-4">
+                      <h4 className="label-caps text-[10px] text-[var(--color-primary-fixed)] border-b border-[rgba(230,255,0,0.15)] pb-2">Plan(es) Activo(s)</h4>
+                      {listaSuscripciones(selectedUser).length > 0 ? (
+                        <div className="space-y-3">
+                          {listaSuscripciones(selectedUser).map((s) => {
+                            const estaEditando = editandoSuscripcionId === s.suscripcionId
+
+                            if (estaEditando) {
+                              return (
+                                <div key={s.suscripcionId} className="bg-[rgba(230,255,0,0.05)] border-2 border-[var(--color-primary-fixed)]/40 rounded-2xl p-4 space-y-4">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-white font-bold text-sm">Modificar: {s.nombrePlan}</span>
+                                    <button
+                                      onClick={cancelarEdicionSuscripcion}
+                                      className="text-white/40 hover:text-white transition-colors"
+                                    >
+                                      <span className="material-symbols-outlined text-sm">close</span>
+                                    </button>
+                                  </div>
+
+                                  {/* Fecha de vencimiento */}
+                                  <div className="space-y-1.5">
+                                    <label className="label-caps text-[9px] text-[var(--color-primary-fixed)] block font-bold">
+                                      Fecha de vencimiento
+                                    </label>
+                                    <input
+                                      type="date"
+                                      value={editFecha}
+                                      onChange={(e) => setEditFecha(e.target.value)}
+                                      className="w-full bg-white/10 border border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors"
+                                    />
+
+                                    {/* Atajos rápidos de fecha */}
+                                    <div className="flex flex-wrap gap-1.5 pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={setFinDeMesActual}
+                                        className="px-2.5 py-1 rounded-md bg-[var(--color-primary-fixed)]/10 hover:bg-[var(--color-primary-fixed)]/20 text-[10px] font-bold text-[var(--color-primary-fixed)] border border-[var(--color-primary-fixed)]/30 transition-colors"
+                                      >
+                                        Fin de este mes
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => sumarDiasAFecha(15)}
+                                        className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 text-[10px] font-bold text-white/70 border border-white/10 transition-colors"
+                                      >
+                                        +15 días
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => sumarDiasAFecha(30)}
+                                        className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 text-[10px] font-bold text-white/70 border border-white/10 transition-colors"
+                                      >
+                                        +30 días
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={setFinDeMesSiguiente}
+                                        className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 text-[10px] font-bold text-white/70 border border-white/10 transition-colors"
+                                      >
+                                        Fin próx. mes
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-2 gap-3">
+                                    {/* Sesiones restantes */}
+                                    <div>
+                                      <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/60 block mb-1">
+                                        Sesiones restantes
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        value={editSesiones}
+                                        onChange={(e) => setEditSesiones(parseInt(e.target.value, 10) || 0)}
+                                        className="w-full bg-white/10 border border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors"
+                                      />
+                                    </div>
+
+                                    {/* Estado */}
+                                    <div>
+                                      <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/60 block mb-1">
+                                        Estado
+                                      </label>
+                                      <select
+                                        value={editEstado}
+                                        onChange={(e) => setEditEstado(e.target.value as 'activa' | 'vencida')}
+                                        className="w-full bg-[#1a1a1a] border border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors cursor-pointer"
+                                      >
+                                        <option value="activa">Activa</option>
+                                        <option value="vencida">Vencida</option>
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  {suscripcionMensaje && (
+                                    <p className={`text-[11px] font-semibold ${
+                                      suscripcionMensaje.tipo === 'ok' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                                    }`}>
+                                      {suscripcionMensaje.texto}
+                                    </p>
+                                  )}
+
+                                  <div className="flex items-center gap-2 pt-1">
+                                    <Button
+                                      size="sm"
+                                      loading={guardandoSuscripcion}
+                                      onClick={() => guardarEdicionSuscripcion(s)}
+                                    >
+                                      Guardar cambios
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={guardandoSuscripcion}
+                                      onClick={cancelarEdicionSuscripcion}
+                                    >
+                                      Cancelar
+                                    </Button>
+                                  </div>
+                                </div>
+                              )
+                            }
+
+                            return (
+                              <div key={s.suscripcionId} className="bg-[rgba(230,255,0,0.03)] border border-[rgba(230,255,0,0.1)] rounded-2xl p-4">
+                                <div className="flex items-center justify-between mb-2">
+                                  <span className="text-white font-bold text-base">{s.nombrePlan}</span>
+                                  <div className="flex items-center gap-2">
+                                    <Badge variant={s.estado === 'activa' ? 'success' : 'danger'}>
+                                      {s.estado === 'activa' ? 'Activo' : 'Vencido'}
+                                    </Badge>
+                                    <button
+                                      onClick={() => iniciarEdicionSuscripcion(s)}
+                                      className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[var(--color-primary-fixed)] text-[10px] font-bold border border-white/10 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                                      title="Modificar fecha de vencimiento y sesiones"
+                                    >
+                                      <span className="material-symbols-outlined text-[13px]">edit_calendar</span>
+                                      Editar
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="flex items-end gap-2 mt-4">
+                                  <span className="font-display text-4xl font-black text-[var(--color-primary-fixed)] leading-none">
+                                    {s.sesionesRestantes}
+                                  </span>
+                                  <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60 mb-1">
+                                    / {s.sesionesCompradas || '—'} sesiones
+                                  </span>
+                                </div>
+                                <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-3">
+                                  Vence: <span className="text-white font-medium">{new Date(s.fechaVencimiento).toLocaleDateString('es-CO', { year: 'numeric', month: 'long', day: '2-digit' })}</span>
+                                </p>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : (
+                        <div className="bg-white/5 border border-white/10 rounded-2xl p-4 flex flex-col items-center justify-center py-8">
+                          <span className="material-symbols-outlined text-white/20 text-4xl mb-2">fitness_center</span>
+                          <p className="text-sm font-medium text-white/60">Sin suscripción activa</p>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Estadísticas de Estudiante */}
                   {selectedUser.rol === 'estudiante' && selectedUser.estadisticas && (
@@ -416,14 +951,28 @@ export default function UsuariosPage() {
                     </div>
                   )}
 
-                  {/* Estadísticas de Profesor */}
+                  {/* Desempeño & Clases de Profesor */}
                   {selectedUser.rol === 'profesor' && (
                     <div className="space-y-4 md:col-span-2 mt-2">
-                      <h4 className="label-caps text-[10px] text-[var(--color-primary-fixed)] border-b border-[rgba(230,255,0,0.15)] pb-2">Desempeño</h4>
+                      <h4 className="label-caps text-[10px] text-[var(--color-primary-fixed)] border-b border-[rgba(230,255,0,0.15)] pb-2">Desempeño & Clases</h4>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        <div className="bg-[rgba(230,255,0,0.05)] border border-[rgba(230,255,0,0.2)] rounded-xl p-4 flex flex-col items-center">
+                        <div className="bg-[rgba(230,255,0,0.05)] border border-[rgba(230,255,0,0.2)] rounded-xl p-4 flex flex-col items-center justify-center">
                           <span className="font-display text-4xl font-black text-[var(--color-primary-fixed)]">{selectedUser.clasesDadas ?? 0}</span>
                           <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60 mt-2">Clases Dadas (Histórico)</p>
+                        </div>
+                        <div className="bg-white/5 border border-white/10 rounded-xl p-4 flex flex-col items-center justify-center text-center gap-2">
+                          <span className="material-symbols-outlined text-[var(--color-primary-fixed)] text-3xl">menu_book</span>
+                          <div>
+                            <p className="text-xs font-bold text-white">Supervisar sesiones del profesor</p>
+                            <p className="text-[10px] text-[var(--color-on-surface-variant)]/60 mt-0.5">Revisa las clases asignadas y planes publicados.</p>
+                          </div>
+                          <Link
+                            href={`/portal/clases?profesor=${selectedUser.uid}`}
+                            className="mt-1 px-3 py-1.5 rounded-lg bg-[var(--color-primary-fixed)] text-black text-[10px] font-black uppercase tracking-wider hover:brightness-110 transition-all inline-flex items-center gap-1.5"
+                          >
+                            Ver clases y planes
+                            <span className="material-symbols-outlined text-[13px]">arrow_forward</span>
+                          </Link>
                         </div>
                       </div>
                     </div>

@@ -20,7 +20,7 @@ import { Conversacion } from '@/components/shared/Conversacion'
 import { useAuth } from '@/contexts/AuthContext'
 import { useCanalMensajes } from '@/hooks/useCanalMensajes'
 import {
-  getClasesProfesor, getAsistenciasClase, registrarAsistencia,
+  getClasesProfesor, getTodasClases, getAsistenciasClase, registrarAsistencia,
   updateClasePlan, updateObservacionesClase, getUsuarios,
 } from '@/lib/firestore'
 import { displayName } from '@/lib/types'
@@ -107,14 +107,15 @@ export function CalendarioEntrenador() {
 
   useEffect(() => {
     if (!user?.uid) return
-    Promise.all([getClasesProfesor(user.uid), getUsuarios('estudiante')])
+    const fetchClases = user.rol === 'admin' ? getTodasClases() : getClasesProfesor(user.uid)
+    Promise.all([fetchClases, getUsuarios('estudiante')])
       .then(([cs, estudiantes]) => {
         setClases(cs)
         setAlumnosMap(new Map(estudiantes.map((u) => [u.uid, u])))
       })
       .catch(console.error)
       .finally(() => setCargando(false))
-  }, [user?.uid])
+  }, [user?.uid, user?.rol])
 
   const clasesPorDia = useMemo(() => {
     const m = new Map<string, Clase[]>()

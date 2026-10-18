@@ -56,6 +56,31 @@ export function inicioDiaColombia(ts: number): number {
   return fromColombiaComponents(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0)
 }
 
+/** Timestamp UTC del final (23:59:59.999 Colombia) del día especificado en formato yyyy-MM-dd. */
+export function isoAFechaVencimientoColombia(isoDate: string): number {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  return fromColombiaComponents(y, m - 1, d, 23, 59) + 59_999
+}
+
+/** Timestamp UTC del final (23:59:59.999 Colombia) del último día del mes del timestamp dado (por defecto hoy). */
+export function finDeMesColombia(ts: number = Date.now()): number {
+  const d = toColombiaDate(ts)
+  const y = d.getUTCFullYear()
+  const m = d.getUTCMonth()
+  const ultimoDia = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  return fromColombiaComponents(y, m, ultimoDia, 23, 59) + 59_999
+}
+
+/** Días restantes hasta el final del mes en Colombia (ej: del día 14 al 31 son 17 días). Mínimo 1. */
+export function diasHastaFinDeMesColombia(ts: number = Date.now()): number {
+  const d = toColombiaDate(ts)
+  const diaHoy = d.getUTCDate()
+  const y = d.getUTCFullYear()
+  const m = d.getUTCMonth()
+  const ultimoDia = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+  return Math.max(1, ultimoDia - diaHoy)
+}
+
 /** Extrae el día de la semana (0=Dom...6=Sáb) en Colombia a partir de un timestamp. */
 export function dowColombia(ts: number): number {
   return toColombiaDate(ts).getUTCDay()

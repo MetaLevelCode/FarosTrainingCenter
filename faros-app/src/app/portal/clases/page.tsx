@@ -12,7 +12,7 @@ import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
 import { Card, Badge, Button } from '@/components/ui'
 import {
-  getClasesProfesor, getAsistenciasClase, getUsuarios,
+  getClasesProfesor, getTodasClases, getAsistenciasClase, getUsuarios,
   registrarAsistencia, updateObservacionesClase, updateClasePlan,
 } from '@/lib/firestore'
 import { displayName } from '@/lib/types'
@@ -48,8 +48,13 @@ const ESTADO_LABEL: Record<Clase['estado'], string> = {
 
 export default function ClasesPage() {
   const { authorized, loading, user } = useRoleGuard(['profesor', 'admin'])
+  const isAdmin = user?.rol === 'admin'
   const [clases, setClases] = useState<Clase[]>([])
   const [alumnosMap, setAlumnosMap] = useState<Map<string, Usuario>>(new Map())
+  const [profesores, setProfesores] = useState<Usuario[]>([])
+  const [profesoresMap, setProfesoresMap] = useState<Map<string, Usuario>>(new Map())
+  const [filtroProfesor, setFiltroProfesor] = useState<string>('todos')
+  const [filtroPlan, setFiltroPlan] = useState<'todos' | 'con_plan' | 'sin_plan'>('todos')
   const [cargando, setCargando] = useState(true)
   const [claseAbierta, setClaseAbierta] = useState<string | null>(null)
   const [tabActiva, setTabActiva] = useState<'plan' | 'asistencia' | 'observaciones'>('plan')
@@ -84,17 +89,42 @@ export default function ClasesPage() {
 
   useEffect(() => {
     if (!user) return
-    Promise.all([getClasesProfesor(user.uid), getUsuarios('estudiante')])
-      .then(([cs, estudiantes]) => {
-        setClases(cs)
-        setAlumnosMap(new Map(estudiantes.map((u) => [u.uid, u])))
-        // Inicializar observaciones desde Firestore
-        const obs: Record<string, string> = {}
-        cs.forEach((c) => { obs[c.id] = c.observaciones_profesor ?? '' })
-        setObservaciones(obs)
-      })
-      .catch(console.error)
-      .finally(() => setCargando(false))
+    setCargando(true)
+
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search).get('profesor')
+      if (p) setFiltroProfesor(p)
+    }
+
+    if (user.rol === 'admin') {
+      Promise.all([
+        getTodasClases(),
+        getUsuarios('estudiante'),
+        getUsuarios('profesor'),
+      ])
+        .then(([cs, estudiantes, profs]) => {
+          setClases(cs)
+          setAlumnosMap(new Map(estudiantes.map((u) => [u.uid, u])))
+          setProfesores(profs)
+          setProfesoresMap(new Map(profs.map((p) => [p.uid, p])))
+          const obs: Record<string, string> = {}
+          cs.forEach((c) => { obs[c.id] = c.observaciones_profesor ?? '' })
+          setObservaciones(obs)
+        })
+        .catch(console.error)
+        .finally(() => setCargando(false))
+    } else {
+      Promise.all([getClasesProfesor(user.uid), getUsuarios('estudiante')])
+        .then(([cs, estudiantes]) => {
+          setClases(cs)
+          setAlumnosMap(new Map(estudiantes.map((u) => [u.uid, u])))
+          const obs: Record<string, string> = {}
+          cs.forEach((c) => { obs[c.id] = c.observaciones_profesor ?? '' })
+          setObservaciones(obs)
+        })
+        .catch(console.error)
+        .finally(() => setCargando(false))
+    }
   }, [user])
 
   async function abrirClase(claseId: string) {
@@ -177,17 +207,31 @@ export default function ClasesPage() {
     }
   }
 
-  const totalClases = clases.length
-  const finalizadas = clases.filter((c) => c.estado === 'finalizada').length
-  const pendientes = clases.filter((c) => c.estado === 'programada').length
+  const clasesFiltradas = useMemo(() => {
+    return clases.filter((c) => {
+      if (isAdmin) {
+        if (filtroProfesor !== 'todos' && c.instructor_id !== filtroProfesor) return false
+        const tienePlan = (c.plan ?? []).length > 0
+        if (filtroPlan === 'con_plan' && !tienePlan) return false
+        if (filtroPlan === 'sin_plan' && tienePlan) return false
+      }
+      return true
+    })
+  }, [clases, isAdmin, filtroProfesor, filtroPlan])
+
+  const totalClases = clasesFiltradas.length
+  const conPlan = clasesFiltradas.filter((c) => (c.plan ?? []).length > 0).length
+  const sinPlan = clasesFiltradas.filter((c) => (c.plan ?? []).length === 0).length
+  const finalizadas = clasesFiltradas.filter((c) => c.estado === 'finalizada').length
+  const pendientes = clasesFiltradas.filter((c) => c.estado === 'programada').length
 
   // La lista completa crece rápido con clases recurrentes (grupales +
   // personalizadas) — se muestra solo la más próxima suelta, el resto
   // agrupado por categoría y colapsado hasta que el profesor haga click.
-  const proxima = useMemo(() => proximaClase(clases), [clases])
+  const proxima = useMemo(() => proximaClase(clasesFiltradas), [clasesFiltradas])
   const grupos = useMemo(
-    () => agruparPorCategoria(clases.filter((c) => c.id !== proxima?.id)),
-    [clases, proxima],
+    () => agruparPorCategoria(clasesFiltradas.filter((c) => c.id !== proxima?.id)),
+    [clasesFiltradas, proxima],
   )
 
   function renderClaseCard(c: Clase) {
@@ -203,7 +247,7 @@ export default function ClasesPage() {
             en celular); separados, el título tiene todo el
             ancho de la tarjeta para sí solo. */}
         <button
-          className="w-full p-6 flex flex-col gap-3 text-left hover:bg-white/[0.02] transition-colors duration-200"
+          className="w-full p-6 flex flex-col gap-3 text-left hover:bg-white/[0.02] transition-colors duration-200 cursor-pointer"
           onClick={() => abrirClase(c.id)}
         >
           <div className="flex items-center justify-between gap-4">
@@ -216,6 +260,15 @@ export default function ClasesPage() {
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {(c.plan ?? []).length > 0 ? (
+                <Badge variant="success" className="whitespace-nowrap">
+                  Plan ({(c.plan ?? []).length} {(c.plan ?? []).length === 1 ? 'paso' : 'pasos'})
+                </Badge>
+              ) : (
+                <Badge variant="danger" className="whitespace-nowrap">
+                  Sin plan
+                </Badge>
+              )}
               <Badge variant={ESTADO_COLOR[c.estado] as any} className="whitespace-nowrap">{ESTADO_LABEL[c.estado]}</Badge>
               <span className="material-symbols-outlined text-white/40 text-[20px] transition-transform duration-300" style={{ transform: abierta ? 'rotate(180deg)' : 'none' }}>
                 expand_more
@@ -224,9 +277,17 @@ export default function ClasesPage() {
           </div>
           <div className="min-w-0">
             <p className="font-display font-black text-white text-sm uppercase tracking-tight truncate">{c.nombre_clase}</p>
-            <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50 mt-0.5 truncate">
-              {c.sede} · {c.estudiantes_inscritos.length} inscritos
-            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
+              <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50 truncate">
+                {c.sede} · {c.estudiantes_inscritos.length} inscritos
+              </span>
+              {isAdmin && (
+                <span className="label-caps text-[10px] text-[var(--color-primary-fixed)] font-bold flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[13px]">sports</span>
+                  {profesoresMap.get(c.instructor_id) ? displayName(profesoresMap.get(c.instructor_id)!) : 'Profesor no asignado'}
+                </span>
+              )}
+            </div>
           </div>
         </button>
 
@@ -239,7 +300,7 @@ export default function ClasesPage() {
                 <button
                   key={tab}
                   onClick={() => setTabActiva(tab)}
-                  className={`px-5 py-3 text-[10px] font-black uppercase tracking-widest transition-colors duration-200 ${
+                  className={`px-5 py-3 text-[10px] font-black uppercase tracking-widest transition-colors duration-200 cursor-pointer ${
                     tabActiva === tab
                       ? 'text-[var(--color-primary-fixed)] border-b-2 border-[var(--color-primary-fixed)]'
                       : 'text-white/40 hover:text-white'
@@ -263,7 +324,7 @@ export default function ClasesPage() {
                           setEditandoPlan(c.id)
                           setBloquesText((c.plan ?? []).join('\n'))
                         }}
-                        className="label-caps text-[9px] text-[var(--color-primary-fixed)] hover:text-white transition-colors"
+                        className="label-caps text-[9px] text-[var(--color-primary-fixed)] hover:text-white transition-colors cursor-pointer"
                       >
                         {(c.plan ?? []).length > 0 ? 'Editar plan' : 'Subir plan'}
                       </button>
@@ -323,7 +384,7 @@ export default function ClasesPage() {
                         </div>
                         <button
                           onClick={() => toggleAsistencia(c.id, uid)}
-                          className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-200 ${
+                          className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-200 cursor-pointer ${
                             presente
                               ? 'bg-[var(--color-success-emerald)]/20 text-[var(--color-success-emerald)] border border-[var(--color-success-emerald)]/30'
                               : 'bg-white/5 text-white/40 border border-white/10 hover:border-white/30'
@@ -365,28 +426,88 @@ export default function ClasesPage() {
   }
 
   return (
-    <GuardedShell authorized={authorized} loading={loading} title="Mis Clases">
+    <GuardedShell authorized={authorized} loading={loading} title={isAdmin ? 'Supervisión de Clases' : 'Mis Clases'}>
       <div className="space-y-8">
 
         <Reveal>
           <div>
-            <p className="label-caps text-[var(--color-primary-fixed)] mb-3 tracking-[0.3em]">Tus sesiones</p>
+            <p className="label-caps text-[var(--color-primary-fixed)] mb-3 tracking-[0.3em]">
+              {isAdmin ? 'Supervisión académica' : 'Tus sesiones'}
+            </p>
             <h2 className="font-display text-display-lg text-white leading-none tracking-tighter uppercase">
-              Mis Clases
+              {isAdmin ? 'Clases & Planes' : 'Mis Clases'}
             </h2>
+            {isAdmin && (
+              <p className="text-xs text-[var(--color-on-surface-variant)]/70 mt-2">
+                Supervisa las sesiones de los profesores, filtra por entrenador y revisa o edita los planes publicados.
+              </p>
+            )}
           </div>
         </Reveal>
 
-        <div className="grid grid-cols-3 gap-4">
-          {[
+        {/* ── Filtros exclusivos para Admin ── */}
+        {isAdmin && (
+          <Reveal delay={0.06}>
+            <Card padding="none" className="p-4 md:p-6 border border-white/10 bg-white/[0.02]">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <label className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/70 whitespace-nowrap">
+                    Filtrar por profesor:
+                  </label>
+                  <select
+                    value={filtroProfesor}
+                    onChange={(e) => setFiltroProfesor(e.target.value)}
+                    className="bg-[#141414] border border-white/10 rounded-xl px-4 py-2.5 text-xs font-bold text-white focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors cursor-pointer"
+                  >
+                    <option value="todos">Todos los profesores ({profesores.length})</option>
+                    {profesores.map((p) => (
+                      <option key={p.uid} value={p.uid}>
+                        {displayName(p)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center p-1 bg-black/40 border border-white/10 rounded-xl w-fit" role="group" aria-label="Filtro de plan">
+                  {([
+                    ['todos', 'Todas'],
+                    ['con_plan', 'Con plan publicado'],
+                    ['sin_plan', 'Sin plan'],
+                  ] as const).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setFiltroPlan(val)}
+                      className={`px-3 py-1.5 text-[10px] font-black rounded-lg uppercase tracking-wider transition-colors cursor-pointer ${
+                        filtroPlan === val
+                          ? 'bg-[var(--color-primary-fixed)] text-black'
+                          : 'text-white/40 hover:text-white'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </Card>
+          </Reveal>
+        )}
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {(isAdmin ? [
+            { label: 'Total Clases', value: String(totalClases), tone: 'white' },
+            { label: 'Con Plan Publicado', value: String(conPlan), tone: 'primary' },
+            { label: 'Sin Plan', value: String(sinPlan), tone: sinPlan > 0 ? 'danger' : 'white' },
+            { label: 'Programadas', value: String(pendientes), tone: 'white' },
+          ] : [
             { label: 'Total', value: String(totalClases), tone: 'white' },
             { label: 'Finalizadas', value: String(finalizadas), tone: 'primary' },
             { label: 'Programadas', value: String(pendientes), tone: 'white' },
-          ].map((s, i) => (
+          ]).map((s, i) => (
             <Reveal key={s.label} delay={0.05 * i}>
               <Card className="text-center">
                 <p className={`font-display text-3xl font-black leading-none ${
-                  s.tone === 'primary' ? 'text-[var(--color-primary-fixed)]' : 'text-white'
+                  s.tone === 'primary' ? 'text-[var(--color-primary-fixed)]' : s.tone === 'danger' ? 'text-[var(--color-danger-crimson)]' : 'text-white'
                 }`}>{s.value}</p>
                 <p className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 mt-2">{s.label}</p>
               </Card>
@@ -398,11 +519,13 @@ export default function ClasesPage() {
           <Reveal delay={0.1}>
             <Card><p className="text-sm text-[var(--color-on-surface-variant)]/40 text-center py-8">Cargando clases…</p></Card>
           </Reveal>
-        ) : clases.length === 0 ? (
+        ) : clasesFiltradas.length === 0 ? (
           <Reveal delay={0.1}>
             <Card>
               <p className="text-sm text-[var(--color-on-surface-variant)]/60 text-center py-8">
-                No tienes clases asignadas aún. El administrador las creará y te asignará como instructor.
+                {isAdmin
+                  ? 'No se encontraron clases con los filtros seleccionados.'
+                  : 'No tienes clases asignadas aún. El administrador las creará y te asignará como instructor.'}
               </p>
             </Card>
           </Reveal>
@@ -420,15 +543,44 @@ export default function ClasesPage() {
             {grupos.size > 0 && (
               <Reveal delay={0.14}>
                 <div>
-                  <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50 mb-3 tracking-[0.3em]">Otras clases</p>
+                  <div className="flex items-center justify-between mb-3">
+                    <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50 tracking-[0.3em]">
+                      {isAdmin ? 'Explorar por categoría' : 'Otras clases'}
+                    </p>
+                    {categoriaAbierta && (
+                      <button
+                        onClick={() => setCategoriaAbierta(null)}
+                        className="text-[10px] font-bold text-[var(--color-primary-fixed)] hover:underline cursor-pointer"
+                      >
+                        Mostrar todas
+                      </button>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setCategoriaAbierta(null)}
+                      className={`rounded-2xl border p-4 text-left transition-colors duration-200 cursor-pointer ${
+                        categoriaAbierta === null
+                          ? 'border-[var(--color-primary-fixed)] bg-[rgba(230,255,0,0.06)]'
+                          : 'border-white/10 bg-white/[0.02] hover:border-white/25'
+                      }`}
+                    >
+                      <p className="font-display text-sm font-black text-white uppercase tracking-tight truncate">
+                        Todas
+                      </p>
+                      <p className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 mt-1">
+                        {clasesFiltradas.filter((c) => c.id !== proxima?.id).length} clases
+                      </p>
+                    </button>
                     {[...grupos.entries()].map(([codigo, lista]) => {
                       const abierta = categoriaAbierta === codigo
                       return (
                         <button
                           key={codigo}
+                          type="button"
                           onClick={() => setCategoriaAbierta(abierta ? null : codigo)}
-                          className={`rounded-2xl border p-4 text-left transition-colors duration-200 ${
+                          className={`rounded-2xl border p-4 text-left transition-colors duration-200 cursor-pointer ${
                             abierta
                               ? 'border-[var(--color-primary-fixed)] bg-[rgba(230,255,0,0.06)]'
                               : 'border-white/10 bg-white/[0.02] hover:border-white/25'
@@ -444,11 +596,12 @@ export default function ClasesPage() {
                       )
                     })}
                   </div>
-                  {categoriaAbierta && grupos.get(categoriaAbierta) && (
-                    <div className="space-y-4 mt-4">
-                      {grupos.get(categoriaAbierta)!.map((c) => renderClaseCard(c))}
-                    </div>
-                  )}
+                  <div className="space-y-4 mt-4">
+                    {(categoriaAbierta && grupos.get(categoriaAbierta)
+                      ? grupos.get(categoriaAbierta)!
+                      : clasesFiltradas.filter((c) => c.id !== proxima?.id)
+                    ).map((c) => renderClaseCard(c))}
+                  </div>
                 </div>
               </Reveal>
             )}

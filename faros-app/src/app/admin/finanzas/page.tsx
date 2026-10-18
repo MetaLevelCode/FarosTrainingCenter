@@ -20,6 +20,7 @@ import type { Transaccion, Movimiento, Categoria } from '@/lib/types'
 import { fmtCOP, resumenPlan } from '@/lib/planes'
 import { BarraIngresosEgresos, TortaEgresosPorCategoria } from '@/components/admin/FinanzasCharts'
 import { exportarFinanzasExcel, exportarReporteIA } from '@/lib/exportarExcel'
+import { diasHastaFinDeMesColombia } from '@/lib/recurrencia'
 
 const PALETA_CATEGORIAS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767']
 const NUEVA_CATEGORIA = '__nueva__'
@@ -659,9 +660,22 @@ export default function FinanzasPage() {
                       
                       {/* Ajuste opcional de duración */}
                       <div>
-                        <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1.5">
-                          Ajustar duración en días (opcional · estándar: 30 días)
-                        </label>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">
+                            Ajustar duración en días (opcional · estándar: 30 días)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const dias = diasHastaFinDeMesColombia()
+                              setDiasOverride((prev) => ({ ...prev, [t.id]: String(dias) }))
+                            }}
+                            className="label-caps text-[9px] font-bold text-[var(--color-primary-fixed)] hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">calendar_today</span>
+                            Fin de mes ({diasHastaFinDeMesColombia()} días)
+                          </button>
+                        </div>
                         <input
                           type="number"
                           min={1}
@@ -670,6 +684,19 @@ export default function FinanzasPage() {
                           placeholder="Ej: 15 (dejar vacío para duración estándar)"
                           className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
                         />
+                        {/* Preview en tiempo real del vencimiento */}
+                        <p className="text-[10px] text-white/50 mt-1.5 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[12px] text-[var(--color-primary-fixed)]">event_available</span>
+                          Vencerá el:{' '}
+                          <span className="text-white font-medium">
+                            {(() => {
+                              const d = parseInt(diasOverride[t.id] ?? '', 10)
+                              const duracion = !isNaN(d) && d > 0 ? d : 30
+                              const f = new Date(Date.now() + duracion * 86_400_000)
+                              return f.toLocaleDateString('es-CO', { year: 'numeric', month: 'long', day: '2-digit' })
+                            })()}
+                          </span>
+                        </p>
                       </div>
                     </div>
 
