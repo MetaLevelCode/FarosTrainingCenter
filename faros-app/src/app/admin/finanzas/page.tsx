@@ -15,6 +15,7 @@ import { Card, Badge, Button, Input, Spinner } from '@/components/ui'
 import {
   getTransacciones, getMovimientosDesde, aprobarTransaccion,
   getCategorias, addMovimiento, crearCategoria,
+  updateMovimiento, eliminarMovimiento, eliminarTransaccion,
 } from '@/lib/firestore'
 import type { Transaccion, Movimiento, Categoria } from '@/lib/types'
 import { fmtCOP, resumenPlan } from '@/lib/planes'
@@ -27,6 +28,14 @@ const NUEVA_CATEGORIA = '__nueva__'
 
 const EASE = [0.22, 1, 0.36, 1] as const
 const COP = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
+
+function timestampToInputDate(ts: number): string {
+  const d = new Date(ts)
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
 
 function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: number }) {
   return (
@@ -58,6 +67,24 @@ export default function FinanzasPage() {
   const [formFecha, setFormFecha] = useState(() => new Date().toISOString().slice(0, 10))
   const [guardandoMovimiento, setGuardandoMovimiento] = useState(false)
   const [errorMovimiento, setErrorMovimiento] = useState<string | null>(null)
+
+  // ── Edición y eliminación de movimientos ──
+  const [movimientoAEditar, setMovimientoAEditar] = useState<Movimiento | null>(null)
+  const [editTipo, setEditTipo] = useState<'ingreso' | 'egreso'>('egreso')
+  const [editCategoriaId, setEditCategoriaId] = useState('')
+  const [editNuevaCategoria, setEditNuevaCategoria] = useState('')
+  const [editMonto, setEditMonto] = useState('')
+  const [editDescripcion, setEditDescripcion] = useState('')
+  const [editFecha, setEditFecha] = useState('')
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false)
+  const [errorEdicion, setErrorEdicion] = useState<string | null>(null)
+
+  const [movimientoAEliminar, setMovimientoAEliminar] = useState<Movimiento | null>(null)
+  const [eliminandoMovimiento, setEliminandoMovimiento] = useState(false)
+
+  // ── Eliminación de transacción ──
+  const [transaccionAEliminar, setTransaccionAEliminar] = useState<Transaccion | null>(null)
+  const [eliminandoTransaccion, setEliminandoTransaccion] = useState(false)
   // Override opcional del monto por tx (descuento acordado entre admin y alumno).
   // Si queda vacío, se cobra el precio congelado en la transacción.
   const [montoOverride, setMontoOverride] = useState<Record<string, string>>({})
@@ -153,6 +180,127 @@ export default function FinanzasPage() {
       setErrorMovimiento(err.message ?? 'No se pudo registrar el movimiento.')
     } finally {
       setGuardandoMovimiento(false)
+    }
+  }
+
+  const categoriasDelTipoEdit = useMemo(
+    () => categorias.filter((c) => c.tipo === editTipo),
+    [categorias, editTipo],
+  )
+
+  function abrirEdicion(m: Movimiento) {
+    setMovimientoAEditar(m)
+    setEditTipo(m.tipo)
+    setEditMonto(String(m.monto))
+    setEditDescripcion(m.descripcion)
+    setEditFecha(timestampToInputDate(m.fecha))
+    setEditCategoriaId(m.categoriaId || '')
+    setEditNuevaCategoria('')
+    setErrorEdicion(null)
+  }
+
+  async function guardarEdicion() {
+    if (!movimientoAEditar) return
+    setErrorEdicion(null)
+
+    const montoNum = Number(editMonto.replace(/[.\s]/g, ''))
+    if (!Number.isFinite(montoNum) || montoNum <= 0) {
+      setErrorEdicion('El monto debe ser un número mayor a 0.')
+      return
+    }
+    if (!editDescripcion.trim()) {
+      setErrorEdicion('Escribe una descripción.')
+      return
+    }
+    if (!editCategoriaId) {
+      setErrorEdicion('Elige una categoría.')
+      return
+    }
+    if (editCategoriaId === NUEVA_CATEGORIA && !editNuevaCategoria.trim()) {
+      setErrorEdicion('Escribe el nombre de la nueva categoría.')
+      return
+    }
+
+    setGuardandoEdicion(true)
+    try {
+      let categoriaId = editCategoriaId
+      let categoriaNombre = categorias.find((c) => c.id === categoriaId)?.nombre ?? ''
+
+      if (categoriaId === NUEVA_CATEGORIA) {
+        const nombre = editNuevaCategoria.trim()
+        const color = PALETA_CATEGORIAS[categoriasDelTipoEdit.length % PALETA_CATEGORIAS.length]
+        categoriaId = await crearCategoria({ nombre, tipo: editTipo, color })
+        categoriaNombre = nombre
+        setCategorias((prev) => [...prev, { id: categoriaId, categoriaId, nombre, tipo: editTipo, color }])
+      }
+
+      const fecha = new Date(`${editFecha}T12:00:00`).getTime()
+      const idDoc = movimientoAEditar.id || movimientoAEditar.movimientoId
+
+      await updateMovimiento(idDoc, {
+        tipo: editTipo,
+        monto: montoNum,
+        categoriaId,
+        categoriaNombre,
+        descripcion: editDescripcion.trim(),
+        fecha,
+      })
+
+      setMovimientos((prev) =>
+        prev.map((item) =>
+          (item.id === idDoc || item.movimientoId === idDoc)
+            ? {
+                ...item,
+                tipo: editTipo,
+                monto: montoNum,
+                categoriaId,
+                categoriaNombre,
+                descripcion: editDescripcion.trim(),
+                fecha,
+                actualizadoEn: Date.now(),
+              }
+            : item,
+        ),
+      )
+
+      setMovimientoAEditar(null)
+    } catch (err: any) {
+      setErrorEdicion(err.message ?? 'No se pudo actualizar el movimiento.')
+    } finally {
+      setGuardandoEdicion(false)
+    }
+  }
+
+  function confirmarEliminacion(m: Movimiento) {
+    setMovimientoAEliminar(m)
+  }
+
+  async function ejecutarEliminacion() {
+    if (!movimientoAEliminar) return
+    setEliminandoMovimiento(true)
+    try {
+      const idDoc = movimientoAEliminar.id || movimientoAEliminar.movimientoId
+      await eliminarMovimiento(idDoc)
+      setMovimientos((prev) => prev.filter((m) => m.id !== idDoc && m.movimientoId !== idDoc))
+      setMovimientoAEliminar(null)
+    } catch (err: any) {
+      alert(err.message ?? 'No se pudo eliminar el movimiento.')
+    } finally {
+      setEliminandoMovimiento(false)
+    }
+  }
+
+  async function ejecutarEliminacionTransaccion() {
+    if (!transaccionAEliminar) return
+    setEliminandoTransaccion(true)
+    try {
+      await eliminarTransaccion(transaccionAEliminar.id)
+      setTransacciones((prev) => prev.filter((t) => t.id !== transaccionAEliminar.id))
+      setTransaccionAEliminar(null)
+    } catch (err: any) {
+      alert(err.message ?? 'No se pudo eliminar la transacción.')
+    } finally {
+      setEliminandoTransaccion(false)
     }
   }
 
@@ -748,11 +896,11 @@ export default function FinanzasPage() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left min-w-[600px]">
+                <table className="w-full text-left min-w-[650px]">
                   <thead className="bg-white/5">
                     <tr>
-                      {['Fecha', 'Descripción', 'Categoría', 'Tipo', 'Monto'].map((h) => (
-                        <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' ? 'text-right' : ''}`}>{h}</th>
+                      {['Fecha', 'Descripción', 'Categoría', 'Tipo', 'Monto', 'Acciones'].map((h) => (
+                        <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' || h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
                       ))}
                     </tr>
                   </thead>
@@ -776,6 +924,26 @@ export default function FinanzasPage() {
                         }`}>
                           {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
                         </td>
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicion(m)}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
+                              title="Editar movimiento"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => confirmarEliminacion(m)}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                              title="Eliminar movimiento"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">delete</span>
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -795,11 +963,11 @@ export default function FinanzasPage() {
                 </h3>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left min-w-[600px]">
+                <table className="w-full text-left min-w-[650px]">
                   <thead className="bg-white/5">
                     <tr>
-                      {['Usuario', 'Plan', 'Fecha', 'Monto', 'Estado'].map((h) => (
-                        <th key={h} className="px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">{h}</th>
+                      {['Usuario', 'Plan', 'Fecha', 'Monto', 'Estado', 'Acciones'].map((h) => (
+                        <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
                       ))}
                     </tr>
                   </thead>
@@ -816,6 +984,16 @@ export default function FinanzasPage() {
                           <Badge variant={t.estado === 'aprobada' ? 'success' : 'danger'}>
                             {t.estado === 'aprobada' ? 'Aprobada' : 'Rechazada'}
                           </Badge>
+                        </td>
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setTransaccionAEliminar(t)}
+                            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                            title="Eliminar transacción del historial"
+                          >
+                            <span className="material-symbols-outlined text-[17px]">delete</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -958,6 +1136,268 @@ export default function FinanzasPage() {
           </div>
         )
       })()}
+
+      {/* ── Modal editar movimiento ── */}
+      {movimientoAEditar && (
+        <div
+          onClick={() => { if (!guardandoEdicion) setMovimientoAEditar(null) }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div
+            className="relative w-full max-w-lg rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2.5">
+                <span className="material-symbols-outlined text-[22px] text-[var(--color-primary-fixed)]">edit_note</span>
+                <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                  Editar movimiento
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={guardandoEdicion}
+                onClick={() => setMovimientoAEditar(null)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            {movimientoAEditar.origen === 'transaccion_aprobada' && (
+              <div className="bg-[rgba(230,255,0,0.06)] border border-[rgba(230,255,0,0.2)] rounded-xl p-3 text-xs text-white/80 flex items-start gap-2">
+                <span className="material-symbols-outlined text-[16px] text-[var(--color-primary-fixed)] shrink-0 mt-0.5">info</span>
+                <span>Este movimiento fue registrado automáticamente por una transacción de suscripción aprobada.</span>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              <div className="flex gap-3">
+                {(['egreso', 'ingreso'] as const).map((tipo) => (
+                  <button
+                    key={tipo}
+                    type="button"
+                    onClick={() => { setEditTipo(tipo); setEditCategoriaId('') }}
+                    className={`flex-1 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wide transition-colors ${
+                      editTipo === tipo
+                        ? tipo === 'ingreso'
+                          ? 'bg-[var(--color-success-emerald)] text-black'
+                          : 'bg-[var(--color-danger-crimson)] text-white'
+                        : 'bg-white/5 text-[var(--color-on-surface-variant)]/60 border border-white/10'
+                    }`}
+                  >
+                    {tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                  </button>
+                ))}
+              </div>
+
+              <Input
+                label="Descripción"
+                value={editDescripcion}
+                onChange={(e) => setEditDescripcion(e.target.value)}
+                placeholder="Ej. Arriendo piscina, compra de material..."
+                maxLength={200}
+              />
+
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  label="Monto (COP)"
+                  inputMode="numeric"
+                  value={editMonto}
+                  onChange={(e) => setEditMonto(e.target.value)}
+                  placeholder="Ej. 150000"
+                />
+                <Input
+                  label="Fecha"
+                  type="date"
+                  value={editFecha}
+                  onChange={(e) => setEditFecha(e.target.value)}
+                  className="[color-scheme:dark]"
+                />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">Categoría</label>
+                <select
+                  value={editCategoriaId}
+                  onChange={(e) => setEditCategoriaId(e.target.value)}
+                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-4 text-sm text-white focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                >
+                  <option value="" disabled>Elige una categoría…</option>
+                  {categoriasDelTipoEdit.map((c) => (
+                    <option key={c.id} value={c.id}>{c.nombre}</option>
+                  ))}
+                  <option value={NUEVA_CATEGORIA}>+ Nueva categoría…</option>
+                </select>
+              </div>
+
+              {editCategoriaId === NUEVA_CATEGORIA && (
+                <Input
+                  label={`Nombre de la nueva categoría de ${editTipo}`}
+                  value={editNuevaCategoria}
+                  onChange={(e) => setEditNuevaCategoria(e.target.value)}
+                  placeholder="Ej. Mantenimiento"
+                  maxLength={60}
+                />
+              )}
+
+              {errorEdicion && (
+                <p className="text-xs text-[var(--color-danger-crimson)]">{errorEdicion}</p>
+              )}
+
+              <div className="flex gap-3 pt-2">
+                <Button fullWidth loading={guardandoEdicion} onClick={guardarEdicion}>
+                  Guardar cambios
+                </Button>
+                <Button variant="ghost" disabled={guardandoEdicion} onClick={() => setMovimientoAEditar(null)}>
+                  Cancelar
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal confirmar eliminación movimiento ── */}
+      {movimientoAEliminar && (
+        <div
+          onClick={() => { if (!eliminandoMovimiento) setMovimientoAEliminar(null) }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            className="relative w-full max-w-md rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 text-[var(--color-danger-crimson)]">
+              <span className="material-symbols-outlined text-[28px]">warning</span>
+              <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                ¿Eliminar movimiento?
+              </h3>
+            </div>
+
+            <p className="text-sm text-[var(--color-on-surface-variant)] leading-relaxed">
+              ¿Estás seguro de que deseas eliminar este registro? Esta acción afectará el balance y no se puede deshacer.
+            </p>
+
+            <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Descripción:</span>
+                <span className="text-white font-medium truncate max-w-[200px]">{movimientoAEliminar.descripcion}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Tipo:</span>
+                <Badge variant={movimientoAEliminar.tipo === 'ingreso' ? 'success' : 'danger'}>
+                  {movimientoAEliminar.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                </Badge>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Monto:</span>
+                <span className={`font-display font-black ${
+                  movimientoAEliminar.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                }`}>
+                  {movimientoAEliminar.tipo === 'ingreso' ? '+' : '−'}{COP.format(movimientoAEliminar.monto)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Fecha:</span>
+                <span className="text-white/80">{new Date(movimientoAEliminar.fecha).toLocaleDateString('es-CO')}</span>
+              </div>
+              {movimientoAEliminar.categoriaNombre && (
+                <div className="flex justify-between">
+                  <span className="text-[var(--color-on-surface-variant)]/60">Categoría:</span>
+                  <span className="text-white/80">{movimientoAEliminar.categoriaNombre}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-3 pt-2">
+              <Button
+                variant="danger"
+                fullWidth
+                loading={eliminandoMovimiento}
+                onClick={ejecutarEliminacion}
+              >
+                Eliminar definitivamente
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={eliminandoMovimiento}
+                onClick={() => setMovimientoAEliminar(null)}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal confirmar eliminación transacción ── */}
+      {transaccionAEliminar && (
+        <div
+          onClick={() => { if (!eliminandoTransaccion) setTransaccionAEliminar(null) }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            className="relative w-full max-w-md rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 text-[var(--color-danger-crimson)]">
+              <span className="material-symbols-outlined text-[28px]">delete_forever</span>
+              <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                ¿Eliminar transacción?
+              </h3>
+            </div>
+
+            <p className="text-sm text-[var(--color-on-surface-variant)] leading-relaxed">
+              ¿Deseas eliminar este registro de transacción de la base de datos?
+              {transaccionAEliminar.estado === 'aprobada' && (
+                <span className="block mt-2 text-xs text-[var(--color-primary-fixed)]">
+                  Nota: Eliminar este registro no elimina el movimiento contable ni cancela la suscripción del alumno.
+                </span>
+              )}
+            </p>
+
+            <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Usuario:</span>
+                <span className="text-white font-medium">{transaccionAEliminar.nombre_usuario ?? transaccionAEliminar.usuarioId}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Plan:</span>
+                <span className="text-white/80">{transaccionAEliminar.nombre_plan ?? transaccionAEliminar.planId}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Monto:</span>
+                <span className="font-display font-black text-white">{COP.format(transaccionAEliminar.monto)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Estado:</span>
+                <Badge variant={transaccionAEliminar.estado === 'aprobada' ? 'success' : 'danger'}>
+                  {transaccionAEliminar.estado === 'aprobada' ? 'Aprobada' : 'Rechazada'}
+                </Badge>
+              </div>
+            </div>
+
+            <div className="flex gap-3 pt-2">
+              <Button
+                variant="danger"
+                fullWidth
+                loading={eliminandoTransaccion}
+                onClick={ejecutarEliminacionTransaccion}
+              >
+                Eliminar registro
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={eliminandoTransaccion}
+                onClick={() => setTransaccionAEliminar(null)}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </GuardedShell>
   )
 }

@@ -402,6 +402,7 @@ export interface Movimiento {
   origen: OrigenMovimiento
   transaccionId?: string | null
   creadoEn: number
+  actualizadoEn?: number
 }
 
 // ── categorias/{categoriaId} ─────────────────────────────────

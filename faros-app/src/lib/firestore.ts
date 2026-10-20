@@ -835,6 +835,33 @@ export async function addMovimiento(data: Omit<Movimiento, 'id' | 'movimientoId'
   })
 }
 
+export async function updateMovimiento(
+  id: string,
+  data: Partial<Omit<Movimiento, 'id' | 'movimientoId' | 'creadoEn'>>,
+): Promise<void> {
+  const [{ db }, { doc, updateDoc }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  await updateDoc(doc(db, 'movimientos', id), {
+    ...data,
+    actualizadoEn: Date.now(),
+  })
+}
+
+export async function eliminarMovimiento(id: string): Promise<void> {
+  const [{ db }, { doc, deleteDoc }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  await deleteDoc(doc(db, 'movimientos', id))
+}
+
+export async function eliminarTransaccion(id: string): Promise<void> {
+  const [{ db }, { doc, deleteDoc }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  await deleteDoc(doc(db, 'transacciones', id))
+}
+
 // ── planes CRUD ──────────────────────────────────────────────
 
 type PlanEditable = Omit<Plan, 'id' | 'planId' | 'creadoEn'>
