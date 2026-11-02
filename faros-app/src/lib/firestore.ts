@@ -323,6 +323,13 @@ export async function aprobarTransaccion(
     const resumen = resumenPlan(sel)
     const nombrePlan = plantilla?.nombre ?? t.nombre_plan ?? resumen.titulo
 
+    // Lectura del alumno ANTES de cualquier escritura para tener su nombre y datos actualizados
+    const usuarioSnap = await tx.get(doc(db, 'usuarios', t.usuarioId))
+    const usuarioActual = usuarioSnap.exists() ? usuarioSnap.data() : null
+    const nombreAlumno = (
+      usuarioActual ? `${usuarioActual.nombres ?? ''} ${usuarioActual.apellidos ?? ''}`.trim() : ''
+    ) || t.nombre_usuario?.trim() || 'Alumno'
+
     // Lectura del profesor asignado ANTES de cualquier escritura — las
     // transacciones de Firestore exigen que todos los get() vayan primero.
     let nombreProfesorVirtual = ''
@@ -349,8 +356,6 @@ export async function aprobarTransaccion(
     let grupoEsNuevo = false
 
     if (esPlanGrupal) {
-      const usuarioSnap = await tx.get(doc(db, 'usuarios', t.usuarioId))
-      const usuarioActual = usuarioSnap.exists() ? usuarioSnap.data() : null
       // Busca primero en suscripcionesActivas (múltiples planes) una
       // entrada de la MISMA sub-modalidad (tipo+personalId, o vacaciones)
       // de la que el usuario ya es jefe — así una renovación de, ej.,
@@ -486,18 +491,30 @@ export async function aprobarTransaccion(
       [`suscripcionesActivas.${suscRef.id}`]: entradaSuscripcion,
     })
 
-    // 4. Crear movimiento de ingreso
+    // 4. Crear movimiento de ingreso enriquecido con datos del alumno y contexto
     const movRef = doc(collection(db, 'movimientos'))
+    const esPersonalizada = !!t.solicitudId || sel.tipo === 'personal'
+    const contextoAprobacion = esPersonalizada
+      ? `Aprobación de plan personalizado (${nombrePlan}) para ${nombreAlumno}`
+      : `Aprobación de suscripción (${nombrePlan}) para ${nombreAlumno}`
+
     tx.set(movRef, {
       movimientoId: movRef.id,
       tipo: 'ingreso',
       monto,
       categoriaId: 'planes',
       categoriaNombre: 'Planes',
-      descripcion: `${nombrePlan} — aprobación`,
+      descripcion: `${nombrePlan} — ${nombreAlumno}`,
+      contexto: contextoAprobacion,
       fecha: now,
       origen: 'transaccion_aprobada',
       transaccionId,
+      usuarioId: t.usuarioId,
+      nombreUsuario: nombreAlumno,
+      planNombre: nombrePlan,
+      solicitudId: t.solicitudId ?? null,
+      comprobanteUrl: t.comprobante_url ?? null,
+      adminAprobador: adminUid,
       creadoEn: now,
     })
 

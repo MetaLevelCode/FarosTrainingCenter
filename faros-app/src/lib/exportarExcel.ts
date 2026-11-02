@@ -23,13 +23,35 @@ export async function exportarFinanzasExcel(
 ): Promise<void> {
   const XLSX = await import('xlsx')
 
-  const hojaMovimientos = movimientos.map((m) => ({
-    Fecha: fechaLegible(m.fecha),
-    Descripción: m.descripcion,
-    Categoría: m.categoriaNombre,
-    Tipo: m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso',
-    Monto: m.monto,
-  }))
+  const txMap = new Map<string, Transaccion>()
+  for (const t of transacciones) {
+    txMap.set(t.id, t)
+    if (t.transaccionId) txMap.set(t.transaccionId, t)
+  }
+
+  const hojaMovimientos = movimientos.map((m) => {
+    const tx = m.transaccionId ? txMap.get(m.transaccionId) : null
+    const usuario = m.nombreUsuario || tx?.nombre_usuario || ''
+    const contexto = m.contexto || (tx ? `Aprobación de ${tx.nombre_plan ?? 'Plan'} para ${tx.nombre_usuario ?? 'alumno'}` : '')
+    const hora = new Date(m.creadoEn || m.fecha).toLocaleTimeString('es-CO', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    })
+
+    return {
+      Fecha: fechaLegible(m.fecha),
+      Hora: hora,
+      Descripción: m.descripcion,
+      Usuario: usuario,
+      Contexto: contexto,
+      Categoría: m.categoriaNombre,
+      Tipo: m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso',
+      Monto: m.monto,
+      Origen: m.origen === 'transaccion_aprobada' ? 'Transacción aprobada' : 'Manual',
+    }
+  })
 
   const hojaTransacciones = transacciones.map((t) => ({
     Usuario: t.nombre_usuario ?? t.usuarioId,

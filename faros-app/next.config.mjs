@@ -34,8 +34,9 @@ const CSP = [
   // service worker necesita poder cachearlas con fetch() para que el
   // ícono de Material Symbols no dependa del cache HTTP nativo del
   // navegador — en iOS ese cache es mucho menos confiable sin señal.
-  `connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com ${FIREBASE_ENDPOINTS}${ES_DEV ? ' ws://localhost:* http://localhost:*' : ''}`,
-  "worker-src 'self'",
+  `connect-src 'self' blob: data: https://fonts.googleapis.com https://fonts.gstatic.com ${FIREBASE_ENDPOINTS}${ES_DEV ? ' ws://localhost:* http://localhost:*' : ''}`,
+  "worker-src 'self' blob:",
+  "child-src 'self' blob:",
   "manifest-src 'self'",
   // Nadie puede meter la app en un <iframe> (clickjacking).
   "frame-ancestors 'none'",

@@ -403,6 +403,15 @@ export interface Movimiento {
   transaccionId?: string | null
   creadoEn: number
   actualizadoEn?: number
+
+  // Contexto opcional e información enriquecida de transacciones
+  contexto?: string | null
+  usuarioId?: string | null
+  nombreUsuario?: string | null
+  planNombre?: string | null
+  solicitudId?: string | null
+  comprobanteUrl?: string | null
+  adminAprobador?: string | null
 }
 
 // ── categorias/{categoriaId} ─────────────────────────────────

@@ -64,6 +64,7 @@ export default function FinanzasPage() {
   const [formNuevaCategoria, setFormNuevaCategoria] = useState('')
   const [formMonto, setFormMonto] = useState('')
   const [formDescripcion, setFormDescripcion] = useState('')
+  const [formContexto, setFormContexto] = useState('')
   const [formFecha, setFormFecha] = useState(() => new Date().toISOString().slice(0, 10))
   const [guardandoMovimiento, setGuardandoMovimiento] = useState(false)
   const [errorMovimiento, setErrorMovimiento] = useState<string | null>(null)
@@ -75,9 +76,13 @@ export default function FinanzasPage() {
   const [editNuevaCategoria, setEditNuevaCategoria] = useState('')
   const [editMonto, setEditMonto] = useState('')
   const [editDescripcion, setEditDescripcion] = useState('')
+  const [editContexto, setEditContexto] = useState('')
   const [editFecha, setEditFecha] = useState('')
   const [guardandoEdicion, setGuardandoEdicion] = useState(false)
   const [errorEdicion, setErrorEdicion] = useState<string | null>(null)
+
+  // ── Despliegue de información de movimiento (modal de detalle) ──
+  const [movimientoDetalle, setMovimientoDetalle] = useState<Movimiento | null>(null)
 
   const [movimientoAEliminar, setMovimientoAEliminar] = useState<Movimiento | null>(null)
   const [eliminandoMovimiento, setEliminandoMovimiento] = useState(false)
@@ -119,6 +124,58 @@ export default function FinanzasPage() {
     [categorias, formTipo],
   )
 
+  const transaccionesMap = useMemo(() => {
+    const map = new Map<string, Transaccion>()
+    for (const t of transacciones) {
+      map.set(t.id, t)
+      if (t.transaccionId) map.set(t.transaccionId, t)
+    }
+    return map
+  }, [transacciones])
+
+  function formatFechaExacta(ts: number) {
+    const d = new Date(ts)
+    return d.toLocaleDateString('es-CO', {
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    })
+  }
+
+  function formatHoraExacta(ts: number) {
+    const d = new Date(ts)
+    return d.toLocaleTimeString('es-CO', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    })
+  }
+
+  async function abrirComprobante(url: string) {
+    setComprobanteModal(url)
+    setImgError(false)
+    setImgLoading(true)
+    setComprobanteProxyUrl(null)
+    try {
+      const { getAuth } = await import('firebase/auth')
+      const idToken = await getAuth().currentUser?.getIdToken()
+      if (!idToken) throw new Error('sin token')
+      const res = await fetch(
+        `/api/comprobante?url=${encodeURIComponent(url)}`,
+        { headers: { Authorization: `Bearer ${idToken}` } },
+      )
+      if (!res.ok) throw new Error(`${res.status}`)
+      const blob = await res.blob()
+      setComprobanteProxyUrl(URL.createObjectURL(blob))
+    } catch {
+      setImgError(true)
+    } finally {
+      setImgLoading(false)
+    }
+  }
+
   async function registrarMovimiento() {
     setErrorMovimiento(null)
 
@@ -153,26 +210,32 @@ export default function FinanzasPage() {
         setCategorias((prev) => [...prev, { id: categoriaId, categoriaId, nombre, tipo: formTipo, color }])
       }
 
-      // Mediodía local — evita que el corrimiento de zona horaria empuje
-      // la fecha elegida al día anterior/siguiente.
-      const fecha = new Date(`${formFecha}T12:00:00`).getTime()
+      // Si la fecha elegida es la de hoy, guardamos la hora actual.
+      // Si es otra fecha, usamos mediodía local para evitar desfases de zona horaria.
+      const hoyStr = new Date().toISOString().slice(0, 10)
+      const fecha = formFecha === hoyStr
+        ? Date.now()
+        : new Date(`${formFecha}T12:00:00`).getTime()
+
+      const contexto = formContexto.trim() || null
 
       await addMovimiento({
         tipo: formTipo, monto: montoNum, categoriaId, categoriaNombre,
-        descripcion: formDescripcion.trim(), fecha, origen: 'manual', transaccionId: null,
+        descripcion: formDescripcion.trim(), contexto, fecha, origen: 'manual', transaccionId: null,
       })
 
       setMovimientos((prev) => [
         {
           id: `local-${Date.now()}`, movimientoId: '', tipo: formTipo, monto: montoNum,
           categoriaId, categoriaNombre, descripcion: formDescripcion.trim(),
-          fecha, origen: 'manual', transaccionId: null, creadoEn: Date.now(),
+          contexto, fecha, origen: 'manual', transaccionId: null, creadoEn: Date.now(),
         },
         ...prev,
       ])
 
       setFormMonto('')
       setFormDescripcion('')
+      setFormContexto('')
       setFormCategoriaId('')
       setFormNuevaCategoria('')
       setMostrarForm(false)
@@ -193,6 +256,7 @@ export default function FinanzasPage() {
     setEditTipo(m.tipo)
     setEditMonto(String(m.monto))
     setEditDescripcion(m.descripcion)
+    setEditContexto(m.contexto ?? '')
     setEditFecha(timestampToInputDate(m.fecha))
     setEditCategoriaId(m.categoriaId || '')
     setEditNuevaCategoria('')
@@ -236,6 +300,7 @@ export default function FinanzasPage() {
 
       const fecha = new Date(`${editFecha}T12:00:00`).getTime()
       const idDoc = movimientoAEditar.id || movimientoAEditar.movimientoId
+      const contexto = editContexto.trim() || null
 
       await updateMovimiento(idDoc, {
         tipo: editTipo,
@@ -243,6 +308,7 @@ export default function FinanzasPage() {
         categoriaId,
         categoriaNombre,
         descripcion: editDescripcion.trim(),
+        contexto,
         fecha,
       })
 
@@ -256,12 +322,27 @@ export default function FinanzasPage() {
                 categoriaId,
                 categoriaNombre,
                 descripcion: editDescripcion.trim(),
+                contexto,
                 fecha,
                 actualizadoEn: Date.now(),
               }
             : item,
         ),
       )
+
+      if (movimientoDetalle && (movimientoDetalle.id === idDoc || movimientoDetalle.movimientoId === idDoc)) {
+        setMovimientoDetalle((prev) => prev ? {
+          ...prev,
+          tipo: editTipo,
+          monto: montoNum,
+          categoriaId,
+          categoriaNombre,
+          descripcion: editDescripcion.trim(),
+          contexto,
+          fecha,
+          actualizadoEn: Date.now(),
+        } : null)
+      }
 
       setMovimientoAEditar(null)
     } catch (err: any) {
@@ -532,6 +613,20 @@ export default function FinanzasPage() {
                   maxLength={200}
                 />
 
+                <div className="flex flex-col gap-2">
+                  <label className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">
+                    Contexto / Observaciones <span className="text-[var(--color-on-surface-variant)]/50">(opcional)</span>
+                  </label>
+                  <textarea
+                    value={formContexto}
+                    onChange={(e) => setFormContexto(e.target.value)}
+                    placeholder="Detalles adicionales, proveedor, notas sobre el alumno o transacción..."
+                    rows={2}
+                    maxLength={500}
+                    className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-3.5 text-sm text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none resize-none"
+                  />
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <Input
                     label="Monto (COP)"
@@ -753,28 +848,7 @@ export default function FinanzasPage() {
                         )}
                         {t.comprobante_url && (
                           <button
-                            onClick={async () => {
-                              setComprobanteModal(t.comprobante_url!)
-                              setImgError(false)
-                              setImgLoading(true)
-                              setComprobanteProxyUrl(null)
-                              try {
-                                const { getAuth } = await import('firebase/auth')
-                                const idToken = await getAuth().currentUser?.getIdToken()
-                                if (!idToken) throw new Error('sin token')
-                                const res = await fetch(
-                                  `/api/comprobante?url=${encodeURIComponent(t.comprobante_url!)}`,
-                                  { headers: { Authorization: `Bearer ${idToken}` } },
-                                )
-                                if (!res.ok) throw new Error(`${res.status}`)
-                                const blob = await res.blob()
-                                setComprobanteProxyUrl(URL.createObjectURL(blob))
-                              } catch {
-                                setImgError(true)
-                              } finally {
-                                setImgLoading(false)
-                              }
-                            }}
+                            onClick={() => abrirComprobante(t.comprobante_url!)}
                             className="label-caps text-[10px] text-[var(--color-primary-fixed)] mt-1 inline-flex items-center gap-1 hover:underline"
                           >
                             <span className="material-symbols-outlined text-[14px]">receipt</span>
@@ -885,10 +959,16 @@ export default function FinanzasPage() {
         {/* ── Historial de movimientos ── */}
         <Reveal delay={0.22}>
           <Card padding="none" className="overflow-hidden">
-            <div className="p-6 md:p-8 border-b border-white/10 bg-white/[0.02]">
-              <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
-                Historial de movimientos
-              </h3>
+            <div className="p-6 md:p-8 border-b border-white/10 bg-white/[0.02] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
+                  Historial de movimientos
+                </h3>
+                <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-1">
+                  Toca o haz clic en cualquier fila para ver el desglose completo, hora exacta, alumno y contexto.
+                </p>
+              </div>
+              <Badge variant="default">{movimientos.length} registros</Badge>
             </div>
             {movimientos.length === 0 ? (
               <div className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
@@ -899,53 +979,101 @@ export default function FinanzasPage() {
                 <table className="w-full text-left min-w-[650px]">
                   <thead className="bg-white/5">
                     <tr>
-                      {['Fecha', 'Descripción', 'Categoría', 'Tipo', 'Monto', 'Acciones'].map((h) => (
+                      {['Fecha y Hora', 'Descripción / Alumno', 'Categoría', 'Tipo', 'Monto', 'Acciones'].map((h) => (
                         <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' || h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
-                    {movimientos.map((m) => (
-                      <tr key={m.id} className="hover:bg-white/[0.03] transition-colors duration-200">
-                        <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60 whitespace-nowrap">
-                          {new Date(m.fecha).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
-                        </td>
-                        <td className="px-6 py-4 text-sm text-[var(--color-on-surface)] max-w-[200px] truncate">{m.descripcion}</td>
-                        <td className="px-6 py-4">
-                          <Badge variant="default">{m.categoriaNombre}</Badge>
-                        </td>
-                        <td className="px-6 py-4">
-                          <Badge variant={m.tipo === 'ingreso' ? 'success' : 'danger'}>
-                            {m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
-                          </Badge>
-                        </td>
-                        <td className={`px-6 py-4 font-display font-black text-right whitespace-nowrap ${
-                          m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
-                        }`}>
-                          {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
-                        </td>
-                        <td className="px-6 py-4 text-right whitespace-nowrap">
-                          <div className="flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => abrirEdicion(m)}
-                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
-                              title="Editar movimiento"
-                            >
-                              <span className="material-symbols-outlined text-[17px]">edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => confirmarEliminacion(m)}
-                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
-                              title="Eliminar movimiento"
-                            >
-                              <span className="material-symbols-outlined text-[17px]">delete</span>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                    {movimientos.map((m) => {
+                      const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
+                      const alumno = m.nombreUsuario || linkedTx?.nombre_usuario || null
+                      const horaTexto = formatHoraExacta(m.creadoEn || m.fecha)
+
+                      return (
+                        <tr
+                          key={m.id}
+                          onClick={() => setMovimientoDetalle(m)}
+                          className="hover:bg-white/[0.05] transition-colors duration-200 cursor-pointer group"
+                        >
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <p className="text-xs text-white/90 font-medium">
+                              {new Date(m.fecha).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
+                            </p>
+                            <p className="text-[10px] text-[var(--color-on-surface-variant)]/60 font-mono mt-0.5">
+                              {horaTexto}
+                            </p>
+                          </td>
+                          <td className="px-6 py-4 text-sm text-[var(--color-on-surface)] max-w-[280px]">
+                            <p className="truncate font-medium text-white group-hover:text-[var(--color-primary-fixed)] transition-colors">
+                              {m.descripcion}
+                            </p>
+                            {alumno && (
+                              <p className="text-xs text-[var(--color-primary-fixed)] font-medium flex items-center gap-1 mt-0.5 truncate">
+                                <span className="material-symbols-outlined text-[13px]">person</span>
+                                {alumno}
+                              </p>
+                            )}
+                            {m.contexto && (
+                              <p className="text-[11px] text-[var(--color-on-surface-variant)]/60 italic truncate mt-0.5 flex items-center gap-1">
+                                <span className="material-symbols-outlined text-[12px] opacity-70">notes</span>
+                                <span>{m.contexto}</span>
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-6 py-4">
+                            <Badge variant="default">{m.categoriaNombre}</Badge>
+                          </td>
+                          <td className="px-6 py-4">
+                            <Badge variant={m.tipo === 'ingreso' ? 'success' : 'danger'}>
+                              {m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                            </Badge>
+                          </td>
+                          <td className={`px-6 py-4 font-display font-black text-right whitespace-nowrap ${
+                            m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                          }`}>
+                            {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
+                          </td>
+                          <td className="px-6 py-4 text-right whitespace-nowrap">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  setMovimientoDetalle(m)
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors"
+                                title="Ver información completa"
+                              >
+                                <span className="material-symbols-outlined text-[17px]">visibility</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  abrirEdicion(m)
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
+                                title="Editar movimiento"
+                              >
+                                <span className="material-symbols-outlined text-[17px]">edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  confirmarEliminacion(m)
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                                title="Eliminar movimiento"
+                              >
+                                <span className="material-symbols-outlined text-[17px]">delete</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -974,7 +1102,14 @@ export default function FinanzasPage() {
                   <tbody className="divide-y divide-white/5">
                     {historial.map((t) => (
                       <tr key={t.id} className="hover:bg-white/[0.03] transition-colors duration-200">
-                        <td className="px-6 py-4 text-sm text-white">{t.nombre_usuario ?? t.usuarioId}</td>
+                        <td className="px-6 py-4 text-sm text-white">
+                          <p className="font-medium text-white">{t.nombre_usuario ?? t.usuarioId}</p>
+                          {t.seleccion && (
+                            <p className="text-[11px] text-[var(--color-on-surface-variant)]/60 truncate max-w-[220px]">
+                              {resumenPlan(t.seleccion).subtitulo}
+                            </p>
+                          )}
+                        </td>
                         <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/70">{t.nombre_plan ?? t.planId}</td>
                         <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60 whitespace-nowrap">
                           {new Date(t.fecha_solicitud).toLocaleDateString('es-CO')}
@@ -986,14 +1121,26 @@ export default function FinanzasPage() {
                           </Badge>
                         </td>
                         <td className="px-6 py-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => setTransaccionAEliminar(t)}
-                            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
-                            title="Eliminar transacción del historial"
-                          >
-                            <span className="material-symbols-outlined text-[17px]">delete</span>
-                          </button>
+                          <div className="flex items-center justify-end gap-1">
+                            {t.comprobante_url && (
+                              <button
+                                type="button"
+                                onClick={() => abrirComprobante(t.comprobante_url!)}
+                                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
+                                title="Ver comprobante de pago"
+                              >
+                                <span className="material-symbols-outlined text-[17px]">receipt_long</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setTransaccionAEliminar(t)}
+                              className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                              title="Eliminar transacción del historial"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">delete</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1137,6 +1284,269 @@ export default function FinanzasPage() {
         )
       })()}
 
+      {/* ── Modal Despliegue de Información de Movimiento ── */}
+      {movimientoDetalle && (() => {
+        const m = movimientoDetalle
+        const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
+        const alumnoNombre = m.nombreUsuario || linkedTx?.nombre_usuario || null
+        const planNombre = m.planNombre || linkedTx?.nombre_plan || null
+        const comprobante = m.comprobanteUrl || linkedTx?.comprobante_url || null
+        const adminAprobador = m.adminAprobador || linkedTx?.adminQueAprobo || null
+        const fechaExacta = formatFechaExacta(m.fecha)
+        const horaExacta = formatHoraExacta(m.creadoEn || m.fecha)
+        const fechaSistema = formatFechaExacta(m.creadoEn)
+        const horaSistema = formatHoraExacta(m.creadoEn)
+        const esIngreso = m.tipo === 'ingreso'
+        const esPlanAprobado = m.origen === 'transaccion_aprobada' || !!linkedTx
+
+        return (
+          <div
+            onClick={() => setMovimientoDetalle(null)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          >
+            <div
+              className="relative w-full max-w-2xl rounded-3xl overflow-hidden bg-[#121214] border border-white/10 shadow-2xl p-6 md:p-8 space-y-6 my-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Encabezado */}
+              <div className="flex items-center justify-between pb-4 border-b border-white/10">
+                <div className="flex items-center gap-3">
+                  <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${
+                    esIngreso
+                      ? 'bg-[var(--color-success-emerald)]/10 text-[var(--color-success-emerald)]'
+                      : 'bg-[var(--color-danger-crimson)]/10 text-[var(--color-danger-crimson)]'
+                  }`}>
+                    <span className="material-symbols-outlined text-[24px]">
+                      {esIngreso ? 'trending_up' : 'trending_down'}
+                    </span>
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={esIngreso ? 'success' : 'danger'}>
+                        {esIngreso ? 'Ingreso' : 'Egreso'}
+                      </Badge>
+                      <Badge variant="default">
+                        {esPlanAprobado ? 'Transacción de suscripción' : 'Registro manual'}
+                      </Badge>
+                    </div>
+                    <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight mt-1">
+                      Información del movimiento
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMovimientoDetalle(null)}
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors"
+                  title="Cerrar"
+                >
+                  <span className="material-symbols-outlined text-[20px]">close</span>
+                </button>
+              </div>
+
+              {/* Monto & Descripción principal */}
+              <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-5 space-y-2">
+                <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60">Monto del movimiento</p>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className={`font-display text-display-md font-black tracking-tight ${
+                    esIngreso ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                  }`}>
+                    {esIngreso ? '+' : '−'}{COP.format(m.monto)}
+                  </p>
+                  <Badge variant="default" className="text-xs">
+                    {m.categoriaNombre}
+                  </Badge>
+                </div>
+                <p className="text-sm font-medium text-white/90 pt-1">
+                  {m.descripcion}
+                </p>
+              </div>
+
+              {/* Cuadrícula de Información General */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                    <span className="material-symbols-outlined text-[14px]">calendar_today</span>
+                    Fecha registrada
+                  </div>
+                  <p className="text-white font-medium capitalize">{fechaExacta}</p>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                    <span className="material-symbols-outlined text-[14px]">schedule</span>
+                    Hora exacta
+                  </div>
+                  <p className="text-[var(--color-primary-fixed)] font-semibold font-mono text-sm">{horaExacta}</p>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                    <span className="material-symbols-outlined text-[14px]">category</span>
+                    Categoría
+                  </div>
+                  <p className="text-white font-medium">{m.categoriaNombre || 'Sin categoría'}</p>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                    <span className="material-symbols-outlined text-[14px]">source</span>
+                    Tipo de origen
+                  </div>
+                  <p className="text-white font-medium">
+                    {m.origen === 'transaccion_aprobada' ? 'Plan / suscripción aprobada' : 'Movimiento manual'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Contexto y observaciones */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)] label-caps text-[10px]">
+                  <span className="material-symbols-outlined text-[15px] text-[var(--color-primary-fixed)]">notes</span>
+                  Contexto y observaciones adicionales
+                </div>
+                {m.contexto ? (
+                  <div className="bg-white/[0.04] border border-white/10 rounded-2xl p-4 text-sm text-white/90 leading-relaxed whitespace-pre-wrap">
+                    {m.contexto}
+                  </div>
+                ) : (
+                  <div className="bg-white/[0.02] border border-dashed border-white/10 rounded-2xl p-4 text-xs text-[var(--color-on-surface-variant)]/60 flex items-center justify-between gap-3">
+                    <span>Sin contexto o notas adicionales registradas.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = m
+                        setMovimientoDetalle(null)
+                        abrirEdicion(target)
+                      }}
+                      className="text-[var(--color-primary-fixed)] hover:underline font-bold text-xs shrink-0"
+                    >
+                      + Agregar contexto
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Información de Transacción / Plan / Alumno */}
+              {(alumnoNombre || planNombre || linkedTx || m.transaccionId) && (
+                <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                    <div className="flex items-center gap-2">
+                      <span className="material-symbols-outlined text-[18px] text-[var(--color-primary-fixed)]">badge</span>
+                      <h4 className="label-caps text-xs text-white font-bold tracking-wider">
+                        Información de transacción & Alumno
+                      </h4>
+                    </div>
+                    {linkedTx?.solicitudId && (
+                      <Badge variant="primary">Plan personalizado</Badge>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    {alumnoNombre && (
+                      <div>
+                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Alumno / Usuario</span>
+                        <span className="text-white font-semibold text-sm">{alumnoNombre}</span>
+                        {(m.usuarioId || linkedTx?.usuarioId) && (
+                          <span className="text-[10px] text-[var(--color-on-surface-variant)]/50 block font-mono">
+                            ID: {m.usuarioId || linkedTx?.usuarioId}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {planNombre && (
+                      <div>
+                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Plan</span>
+                        <span className="text-white font-semibold text-sm">{planNombre}</span>
+                      </div>
+                    )}
+
+                    {linkedTx?.seleccion && (
+                      <div className="sm:col-span-2 bg-white/[0.03] rounded-xl p-3 text-xs text-white/80 space-y-1">
+                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Detalle de la solicitud</span>
+                        <p className="font-medium text-white">{resumenPlan(linkedTx.seleccion).titulo}</p>
+                        <p className="text-xs text-[var(--color-on-surface-variant)]/80">{resumenPlan(linkedTx.seleccion).subtitulo}</p>
+                      </div>
+                    )}
+
+                    {comprobante && (
+                      <div className="sm:col-span-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => abrirComprobante(comprobante)}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-[var(--color-primary-fixed)] font-bold transition-colors cursor-pointer"
+                        >
+                          <span className="material-symbols-outlined text-[17px]">receipt_long</span>
+                          Ver comprobante de pago adjunto
+                        </button>
+                      </div>
+                    )}
+
+                    {adminAprobador && (
+                      <div>
+                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Aprobado por</span>
+                        <span className="text-white/80 font-mono text-[11px]">{adminAprobador}</span>
+                      </div>
+                    )}
+
+                    {m.transaccionId && (
+                      <div>
+                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">ID Transacción</span>
+                        <span className="text-white/80 font-mono text-[11px] truncate block">{m.transaccionId}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Metadatos y Auditoría del sistema */}
+              <div className="pt-2 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--color-on-surface-variant)]/50">
+                <span>Registrado en sistema: {fechaSistema} a las {horaSistema}</span>
+                {m.actualizadoEn && (
+                  <span>Última modificación: {formatFechaExacta(m.actualizadoEn)} {formatHoraExacta(m.actualizadoEn)}</span>
+                )}
+              </div>
+
+              {/* Botones de acción */}
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-white/10">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const target = m
+                    setMovimientoDetalle(null)
+                    abrirEdicion(target)
+                  }}
+                >
+                  <span className="material-symbols-outlined text-[16px]">edit</span>
+                  Editar movimiento
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => {
+                    const target = m
+                    setMovimientoDetalle(null)
+                    confirmarEliminacion(target)
+                  }}
+                >
+                  <span className="material-symbols-outlined text-[16px]">delete</span>
+                  Eliminar
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setMovimientoDetalle(null)}
+                >
+                  Cerrar
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
       {/* ── Modal editar movimiento ── */}
       {movimientoAEditar && (
         <div
@@ -1198,6 +1608,20 @@ export default function FinanzasPage() {
                 placeholder="Ej. Arriendo piscina, compra de material..."
                 maxLength={200}
               />
+
+              <div className="flex flex-col gap-2">
+                <label className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">
+                  Contexto / Observaciones <span className="text-[var(--color-on-surface-variant)]/50">(opcional)</span>
+                </label>
+                <textarea
+                  value={editContexto}
+                  onChange={(e) => setEditContexto(e.target.value)}
+                  placeholder="Detalles adicionales, observaciones o notas..."
+                  rows={2}
+                  maxLength={500}
+                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-3.5 text-sm text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none resize-none"
+                />
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <Input
