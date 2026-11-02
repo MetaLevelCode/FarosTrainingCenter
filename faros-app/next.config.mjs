@@ -25,7 +25,7 @@ const CSP = [
   "font-src 'self' https://fonts.gstatic.com data:",
   // firebasestorage.googleapis.com: fotos de comprobantes y de perfil.
   "img-src 'self' data: blob: https://*.googleusercontent.com https://firebasestorage.googleapis.com",
-  "media-src 'self'",
+  "media-src 'self' blob:",
   // Plan Virtual: los videos de las rutinas se embeben desde YouTube/Vimeo
   // (nunca se suben a Storage) — sin frame-src, el navegador cae a
   // default-src 'self' y bloquea el <iframe> en silencio.
