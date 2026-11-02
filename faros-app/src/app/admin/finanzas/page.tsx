@@ -8,6 +8,7 @@
 // ============================================================
 
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { motion } from 'motion/react'
 import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
@@ -49,6 +50,7 @@ function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: nu
 
 export default function FinanzasPage() {
   const { authorized, loading, user } = useRoleGuard(['admin'])
+  const [mounted, setMounted] = useState(false)
   const [transacciones, setTransacciones] = useState<Transaccion[]>([])
   const [movimientos, setMovimientos] = useState<Movimiento[]>([])
   const [categorias, setCategorias] = useState<Categoria[]>([])
@@ -111,6 +113,7 @@ export default function FinanzasPage() {
   const [errorIA, setErrorIA] = useState<string | null>(null)
 
   useEffect(() => {
+    setMounted(true)
     // Sin tope de cantidad — "Balance" es un total histórico, no un
     // periodo acotado, así que no se puede recortar por cantidad.
     Promise.all([getTransacciones(), getMovimientosDesde(0), getCategorias()])
@@ -975,37 +978,32 @@ export default function FinanzasPage() {
                 Sin movimientos registrados.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left min-w-[650px]">
-                  <thead className="bg-white/5">
-                    <tr>
-                      {['Fecha y Hora', 'Descripción / Alumno', 'Categoría', 'Tipo', 'Monto', 'Acciones'].map((h) => (
-                        <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' || h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/5">
-                    {movimientos.map((m) => {
-                      const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
-                      const alumno = m.nombreUsuario || linkedTx?.nombre_usuario || null
-                      const horaTexto = formatHoraExacta(m.creadoEn || m.fecha)
+              <>
+                {/* ── Vista móvil: Lista táctil de movimientos ── */}
+                <div className="md:hidden divide-y divide-white/5">
+                  {movimientos.map((m) => {
+                    const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
+                    const alumno = m.nombreUsuario || linkedTx?.nombre_usuario || null
+                    const horaTexto = formatHoraExacta(m.creadoEn || m.fecha)
+                    const esIngreso = m.tipo === 'ingreso'
 
-                      return (
-                        <tr
-                          key={m.id}
-                          onClick={() => setMovimientoDetalle(m)}
-                          className="hover:bg-white/[0.05] transition-colors duration-200 cursor-pointer group"
-                        >
-                          <td className="px-6 py-4 whitespace-nowrap">
-                            <p className="text-xs text-white/90 font-medium">
-                              {new Date(m.fecha).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
-                            </p>
-                            <p className="text-[10px] text-[var(--color-on-surface-variant)]/60 font-mono mt-0.5">
-                              {horaTexto}
-                            </p>
-                          </td>
-                          <td className="px-6 py-4 text-sm text-[var(--color-on-surface)] max-w-[280px]">
-                            <p className="truncate font-medium text-white group-hover:text-[var(--color-primary-fixed)] transition-colors">
+                    return (
+                      <div
+                        key={m.id}
+                        onClick={() => setMovimientoDetalle(m)}
+                        className="p-4 active:bg-white/[0.08] transition-colors cursor-pointer space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 mb-1 flex-wrap">
+                              <Badge variant={esIngreso ? 'success' : 'danger'}>
+                                {esIngreso ? 'Ingreso' : 'Egreso'}
+                              </Badge>
+                              <Badge variant="default" className="text-[10px]">
+                                {m.categoriaNombre}
+                              </Badge>
+                            </div>
+                            <p className="text-sm font-semibold text-white truncate">
                               {m.descripcion}
                             </p>
                             {alumno && (
@@ -1014,69 +1012,161 @@ export default function FinanzasPage() {
                                 {alumno}
                               </p>
                             )}
-                            {m.contexto && (
-                              <p className="text-[11px] text-[var(--color-on-surface-variant)]/60 italic truncate mt-0.5 flex items-center gap-1">
-                                <span className="material-symbols-outlined text-[12px] opacity-70">notes</span>
-                                <span>{m.contexto}</span>
+                          </div>
+
+                          <div className="text-right shrink-0">
+                            <p className={`font-display text-base font-black ${
+                              esIngreso ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                            }`}>
+                              {esIngreso ? '+' : '−'}{COP.format(m.monto)}
+                            </p>
+                            <p className="text-[10px] text-[var(--color-on-surface-variant)]/60 font-mono mt-0.5">
+                              {new Date(m.fecha).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
+                            </p>
+                            <p className="text-[10px] text-[var(--color-on-surface-variant)]/40 font-mono">
+                              {horaTexto}
+                            </p>
+                          </div>
+                        </div>
+
+                        {m.contexto && (
+                          <p className="text-[11px] text-[var(--color-on-surface-variant)]/70 italic truncate flex items-center gap-1 bg-white/[0.02] p-2 rounded-lg border border-white/5">
+                            <span className="material-symbols-outlined text-[13px] opacity-60 shrink-0">notes</span>
+                            <span className="truncate">{m.contexto}</span>
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between pt-1 border-t border-white/5 text-[10px] text-[var(--color-on-surface-variant)]/50">
+                          <span className="flex items-center gap-1 text-[var(--color-primary-fixed)] font-medium">
+                            <span className="material-symbols-outlined text-[13px]">touch_app</span>
+                            Toca para ver detalles
+                          </span>
+                          <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicion(m)}
+                              className="px-2 py-1 rounded text-white/70 hover:text-white transition-colors"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => confirmarEliminacion(m)}
+                              className="px-2 py-1 rounded text-[var(--color-danger-crimson)] hover:opacity-80 transition-colors"
+                            >
+                              Eliminar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {/* ── Vista escritorio: Tabla completa ── */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left min-w-[650px]">
+                    <thead className="bg-white/5">
+                      <tr>
+                        {['Fecha y Hora', 'Descripción / Alumno', 'Categoría', 'Tipo', 'Monto', 'Acciones'].map((h) => (
+                          <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' || h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {movimientos.map((m) => {
+                        const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
+                        const alumno = m.nombreUsuario || linkedTx?.nombre_usuario || null
+                        const horaTexto = formatHoraExacta(m.creadoEn || m.fecha)
+
+                        return (
+                          <tr
+                            key={m.id}
+                            onClick={() => setMovimientoDetalle(m)}
+                            className="hover:bg-white/[0.05] transition-colors duration-200 cursor-pointer group"
+                          >
+                            <td className="px-6 py-4 whitespace-nowrap">
+                              <p className="text-xs text-white/90 font-medium">
+                                {new Date(m.fecha).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
                               </p>
-                            )}
-                          </td>
-                          <td className="px-6 py-4">
-                            <Badge variant="default">{m.categoriaNombre}</Badge>
-                          </td>
-                          <td className="px-6 py-4">
-                            <Badge variant={m.tipo === 'ingreso' ? 'success' : 'danger'}>
-                              {m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
-                            </Badge>
-                          </td>
-                          <td className={`px-6 py-4 font-display font-black text-right whitespace-nowrap ${
-                            m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
-                          }`}>
-                            {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
-                          </td>
-                          <td className="px-6 py-4 text-right whitespace-nowrap">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  setMovimientoDetalle(m)
-                                }}
-                                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors"
-                                title="Ver información completa"
-                              >
-                                <span className="material-symbols-outlined text-[17px]">visibility</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  abrirEdicion(m)
-                                }}
-                                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
-                                title="Editar movimiento"
-                              >
-                                <span className="material-symbols-outlined text-[17px]">edit</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  confirmarEliminacion(m)
-                                }}
-                                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
-                                title="Eliminar movimiento"
-                              >
-                                <span className="material-symbols-outlined text-[17px]">delete</span>
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                              <p className="text-[10px] text-[var(--color-on-surface-variant)]/60 font-mono mt-0.5">
+                                {horaTexto}
+                              </p>
+                            </td>
+                            <td className="px-6 py-4 text-sm text-[var(--color-on-surface)] max-w-[280px]">
+                              <p className="truncate font-medium text-white group-hover:text-[var(--color-primary-fixed)] transition-colors">
+                                {m.descripcion}
+                              </p>
+                              {alumno && (
+                                <p className="text-xs text-[var(--color-primary-fixed)] font-medium flex items-center gap-1 mt-0.5 truncate">
+                                  <span className="material-symbols-outlined text-[13px]">person</span>
+                                  {alumno}
+                                </p>
+                              )}
+                              {m.contexto && (
+                                <p className="text-[11px] text-[var(--color-on-surface-variant)]/60 italic truncate mt-0.5 flex items-center gap-1">
+                                  <span className="material-symbols-outlined text-[12px] opacity-70">notes</span>
+                                  <span>{m.contexto}</span>
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-6 py-4">
+                              <Badge variant="default">{m.categoriaNombre}</Badge>
+                            </td>
+                            <td className="px-6 py-4">
+                              <Badge variant={m.tipo === 'ingreso' ? 'success' : 'danger'}>
+                                {m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                              </Badge>
+                            </td>
+                            <td className={`px-6 py-4 font-display font-black text-right whitespace-nowrap ${
+                              m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                            }`}>
+                              {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
+                            </td>
+                            <td className="px-6 py-4 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    setMovimientoDetalle(m)
+                                  }}
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors"
+                                  title="Ver información completa"
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">visibility</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    abrirEdicion(m)
+                                  }}
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
+                                  title="Editar movimiento"
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    confirmarEliminacion(m)
+                                  }}
+                                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                                  title="Eliminar movimiento"
+                                >
+                                  <span className="material-symbols-outlined text-[17px]">delete</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </Card>
         </Reveal>
@@ -1153,414 +1243,446 @@ export default function FinanzasPage() {
       </div>
 
       {/* ── Modal comprobante ── */}
-      {comprobanteModal && (() => {
-        const isPdf = comprobanteModal.toLowerCase().includes('.pdf') || comprobanteModal.toLowerCase().includes('%2fpdf')
-        const displayUrl = comprobanteProxyUrl || comprobanteModal
-        return (
-          <div
-            onClick={() => {
-              if (comprobanteProxyUrl) URL.revokeObjectURL(comprobanteProxyUrl)
-              setComprobanteModal(null)
-              setComprobanteProxyUrl(null)
-            }}
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          >
+      {mounted && comprobanteModal && createPortal(
+        (() => {
+          const isPdf = comprobanteModal.toLowerCase().includes('.pdf') || comprobanteModal.toLowerCase().includes('%2fpdf')
+          const displayUrl = comprobanteProxyUrl || comprobanteModal
+          return (
             <div
-              className="relative w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
+              onClick={() => {
+                if (comprobanteProxyUrl) URL.revokeObjectURL(comprobanteProxyUrl)
+                setComprobanteModal(null)
+                setComprobanteProxyUrl(null)
+              }}
+              className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4"
+              style={{
+                paddingTop: 'max(env(safe-area-inset-top, 0px), 16px)',
+                paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
+              }}
             >
-              <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 bg-white/[0.02] shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className={`material-symbols-outlined text-[20px] ${isPdf ? 'text-[var(--color-danger-crimson)]' : 'text-[var(--color-primary-fixed)]'}`}>
-                    {isPdf ? 'picture_as_pdf' : 'receipt_long'}
-                  </span>
-                  <span className="label-caps text-xs text-white font-bold">
-                    {isPdf ? 'Comprobante PDF' : 'Comprobante de pago'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={displayUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
-                    title="Abrir en nueva pestaña"
-                  >
-                    <span className="material-symbols-outlined text-[15px]">open_in_new</span>
-                    <span>Abrir</span>
-                  </a>
-                  {isPdf && (
-                    <a
-                      href={displayUrl}
-                      download="comprobante.pdf"
-                      className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
-                      title="Descargar PDF"
-                    >
-                      <span className="material-symbols-outlined text-[15px]">download</span>
-                      <span>Descargar</span>
-                    </a>
-                  )}
-                  <button
-                    onClick={() => {
-                      if (comprobanteProxyUrl) URL.revokeObjectURL(comprobanteProxyUrl)
-                      setComprobanteModal(null)
-                      setComprobanteProxyUrl(null)
-                    }}
-                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors ml-1"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">close</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 flex items-center justify-center p-4 min-h-[420px] bg-black/30 overflow-auto">
-                {imgLoading ? (
-                  <div className="flex flex-col items-center justify-center py-16 gap-3">
-                    <span className="w-8 h-8 border-2 border-white/20 border-t-[var(--color-primary-fixed)] rounded-full animate-spin" />
-                    <p className="text-xs text-[var(--color-on-surface-variant)]/60">Cargando comprobante seguro…</p>
-                  </div>
-                ) : imgError ? (
-                  <div className="text-center space-y-4 py-8 max-w-sm">
-                    <span className="material-symbols-outlined text-[48px] text-[var(--color-danger-crimson)]">broken_image</span>
-                    <p className="text-sm text-white font-semibold">No se pudo cargar la vista previa directa.</p>
-                    <p className="text-xs text-[var(--color-on-surface-variant)]/60">Puedes abrir el archivo directamente en una pestaña nueva o descargarlo.</p>
-                    <div className="flex justify-center gap-2 pt-2">
-                      <a
-                        href={comprobanteModal}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--color-primary-fixed)] text-black font-bold text-xs hover:opacity-90 transition-opacity"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">open_in_new</span>
-                        Abrir comprobante
-                      </a>
-                    </div>
-                  </div>
-                ) : isPdf ? (
-                  <div className="w-full h-full flex flex-col">
-                    <object
-                      data={displayUrl}
-                      type="application/pdf"
-                      className="w-full h-[72vh] rounded-xl border border-white/10 shadow-lg"
-                    >
-                      <div className="flex flex-col items-center justify-center h-full p-8 text-center space-y-4 bg-white/[0.02] rounded-xl border border-white/5">
-                        <span className="material-symbols-outlined text-[48px] text-[var(--color-primary-fixed)]">picture_as_pdf</span>
-                        <p className="text-sm text-white font-medium">Este navegador o dispositivo no soporta previsualización de PDF incrustada.</p>
-                        <div className="flex gap-3">
-                          <a
-                            href={displayUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--color-primary-fixed)] text-black font-bold text-xs hover:opacity-90 transition-opacity"
-                          >
-                            <span className="material-symbols-outlined text-[16px]">open_in_new</span>
-                            Abrir PDF en pestaña nueva
-                          </a>
-                          <a
-                            href={displayUrl}
-                            download="comprobante.pdf"
-                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 text-white font-bold text-xs hover:bg-white/20 transition-colors"
-                          >
-                            <span className="material-symbols-outlined text-[16px]">download</span>
-                            Descargar
-                          </a>
-                        </div>
-                      </div>
-                    </object>
-                  </div>
-                ) : comprobanteProxyUrl ? (
-                  /* eslint-disable-next-line @next/next/no-img-element */
-                  <img
-                    src={comprobanteProxyUrl}
-                    alt="Comprobante de pago"
-                    className="max-w-full max-h-[75vh] rounded-lg object-contain select-none shadow-lg"
-                    onError={() => setImgError(true)}
-                    draggable={false}
-                  />
-                ) : null}
-              </div>
-            </div>
-          </div>
-        )
-      })()}
-
-      {/* ── Modal Despliegue de Información de Movimiento ── */}
-      {movimientoDetalle && (() => {
-        const m = movimientoDetalle
-        const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
-        const alumnoNombre = m.nombreUsuario || linkedTx?.nombre_usuario || null
-        const planNombre = m.planNombre || linkedTx?.nombre_plan || null
-        const comprobante = m.comprobanteUrl || linkedTx?.comprobante_url || null
-        const adminAprobador = m.adminAprobador || linkedTx?.adminQueAprobo || null
-        const fechaExacta = formatFechaExacta(m.fecha)
-        const horaExacta = formatHoraExacta(m.creadoEn || m.fecha)
-        const fechaSistema = formatFechaExacta(m.creadoEn)
-        const horaSistema = formatHoraExacta(m.creadoEn)
-        const esIngreso = m.tipo === 'ingreso'
-        const esPlanAprobado = m.origen === 'transaccion_aprobada' || !!linkedTx
-
-        return (
-          <div
-            onClick={() => setMovimientoDetalle(null)}
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
-          >
-            <div
-              className="relative w-full max-w-2xl rounded-3xl overflow-hidden bg-[#121214] border border-white/10 shadow-2xl p-6 md:p-8 space-y-6 my-auto"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {/* Encabezado */}
-              <div className="flex items-center justify-between pb-4 border-b border-white/10">
-                <div className="flex items-center gap-3">
-                  <div className={`w-11 h-11 rounded-2xl flex items-center justify-center ${
-                    esIngreso
-                      ? 'bg-[var(--color-success-emerald)]/10 text-[var(--color-success-emerald)]'
-                      : 'bg-[var(--color-danger-crimson)]/10 text-[var(--color-danger-crimson)]'
-                  }`}>
-                    <span className="material-symbols-outlined text-[24px]">
-                      {esIngreso ? 'trending_up' : 'trending_down'}
+              <div
+                className="relative w-full max-w-4xl max-h-[92dvh] sm:max-h-[90vh] flex flex-col rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-white/10 bg-white/[0.02] shrink-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`material-symbols-outlined text-[20px] ${isPdf ? 'text-[var(--color-danger-crimson)]' : 'text-[var(--color-primary-fixed)]'}`}>
+                      {isPdf ? 'picture_as_pdf' : 'receipt_long'}
+                    </span>
+                    <span className="label-caps text-xs text-white font-bold">
+                      {isPdf ? 'Comprobante PDF' : 'Comprobante de pago'}
                     </span>
                   </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <Badge variant={esIngreso ? 'success' : 'danger'}>
-                        {esIngreso ? 'Ingreso' : 'Egreso'}
-                      </Badge>
-                      <Badge variant="default">
-                        {esPlanAprobado ? 'Transacción de suscripción' : 'Registro manual'}
-                      </Badge>
-                    </div>
-                    <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight mt-1">
-                      Información del movimiento
-                    </h3>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setMovimientoDetalle(null)}
-                  className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors"
-                  title="Cerrar"
-                >
-                  <span className="material-symbols-outlined text-[20px]">close</span>
-                </button>
-              </div>
-
-              {/* Monto & Descripción principal */}
-              <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-5 space-y-2">
-                <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60">Monto del movimiento</p>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className={`font-display text-display-md font-black tracking-tight ${
-                    esIngreso ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
-                  }`}>
-                    {esIngreso ? '+' : '−'}{COP.format(m.monto)}
-                  </p>
-                  <Badge variant="default" className="text-xs">
-                    {m.categoriaNombre}
-                  </Badge>
-                </div>
-                <p className="text-sm font-medium text-white/90 pt-1">
-                  {m.descripcion}
-                </p>
-              </div>
-
-              {/* Cuadrícula de Información General */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
-                    <span className="material-symbols-outlined text-[14px]">calendar_today</span>
-                    Fecha registrada
-                  </div>
-                  <p className="text-white font-medium capitalize">{fechaExacta}</p>
-                </div>
-
-                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
-                    <span className="material-symbols-outlined text-[14px]">schedule</span>
-                    Hora exacta
-                  </div>
-                  <p className="text-[var(--color-primary-fixed)] font-semibold font-mono text-sm">{horaExacta}</p>
-                </div>
-
-                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
-                    <span className="material-symbols-outlined text-[14px]">category</span>
-                    Categoría
-                  </div>
-                  <p className="text-white font-medium">{m.categoriaNombre || 'Sin categoría'}</p>
-                </div>
-
-                <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-1">
-                  <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
-                    <span className="material-symbols-outlined text-[14px]">source</span>
-                    Tipo de origen
-                  </div>
-                  <p className="text-white font-medium">
-                    {m.origen === 'transaccion_aprobada' ? 'Plan / suscripción aprobada' : 'Movimiento manual'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Contexto y observaciones */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)] label-caps text-[10px]">
-                  <span className="material-symbols-outlined text-[15px] text-[var(--color-primary-fixed)]">notes</span>
-                  Contexto y observaciones adicionales
-                </div>
-                {m.contexto ? (
-                  <div className="bg-white/[0.04] border border-white/10 rounded-2xl p-4 text-sm text-white/90 leading-relaxed whitespace-pre-wrap">
-                    {m.contexto}
-                  </div>
-                ) : (
-                  <div className="bg-white/[0.02] border border-dashed border-white/10 rounded-2xl p-4 text-xs text-[var(--color-on-surface-variant)]/60 flex items-center justify-between gap-3">
-                    <span>Sin contexto o notas adicionales registradas.</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = m
-                        setMovimientoDetalle(null)
-                        abrirEdicion(target)
-                      }}
-                      className="text-[var(--color-primary-fixed)] hover:underline font-bold text-xs shrink-0"
+                  <div className="flex items-center gap-1.5 sm:gap-2">
+                    <a
+                      href={displayUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-8 px-2.5 sm:px-3 rounded-lg flex items-center gap-1.5 text-xs text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
+                      title="Abrir en nueva pestaña"
                     >
-                      + Agregar contexto
+                      <span className="material-symbols-outlined text-[15px]">open_in_new</span>
+                      <span className="hidden sm:inline">Abrir</span>
+                    </a>
+                    {isPdf && (
+                      <a
+                        href={displayUrl}
+                        download="comprobante.pdf"
+                        className="h-8 px-2.5 sm:px-3 rounded-lg flex items-center gap-1.5 text-xs text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
+                        title="Descargar PDF"
+                      >
+                        <span className="material-symbols-outlined text-[15px]">download</span>
+                        <span className="hidden sm:inline">Descargar</span>
+                      </a>
+                    )}
+                    <button
+                      onClick={() => {
+                        if (comprobanteProxyUrl) URL.revokeObjectURL(comprobanteProxyUrl)
+                        setComprobanteModal(null)
+                        setComprobanteProxyUrl(null)
+                      }}
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors ml-1"
+                    >
+                      <span className="material-symbols-outlined text-[18px]">close</span>
                     </button>
                   </div>
-                )}
-              </div>
+                </div>
 
-              {/* Información de Transacción / Plan / Alumno */}
-              {(alumnoNombre || planNombre || linkedTx || m.transaccionId) && (
-                <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-5 space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-white/10">
-                    <div className="flex items-center gap-2">
-                      <span className="material-symbols-outlined text-[18px] text-[var(--color-primary-fixed)]">badge</span>
-                      <h4 className="label-caps text-xs text-white font-bold tracking-wider">
-                        Información de transacción & Alumno
-                      </h4>
+                <div className="flex-1 flex items-center justify-center p-3 sm:p-4 min-h-[300px] sm:min-h-[420px] bg-black/30 overflow-auto">
+                  {imgLoading ? (
+                    <div className="flex flex-col items-center justify-center py-16 gap-3">
+                      <span className="w-8 h-8 border-2 border-white/20 border-t-[var(--color-primary-fixed)] rounded-full animate-spin" />
+                      <p className="text-xs text-[var(--color-on-surface-variant)]/60">Cargando comprobante seguro…</p>
                     </div>
-                    {linkedTx?.solicitudId && (
-                      <Badge variant="primary">Plan personalizado</Badge>
-                    )}
+                  ) : imgError ? (
+                    <div className="text-center space-y-4 py-8 max-w-sm">
+                      <span className="material-symbols-outlined text-[48px] text-[var(--color-danger-crimson)]">broken_image</span>
+                      <p className="text-sm text-white font-semibold">No se pudo cargar la vista previa directa.</p>
+                      <p className="text-xs text-[var(--color-on-surface-variant)]/60">Puedes abrir el archivo directamente en una pestaña nueva o descargarlo.</p>
+                      <div className="flex justify-center gap-2 pt-2">
+                        <a
+                          href={comprobanteModal}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--color-primary-fixed)] text-black font-bold text-xs hover:opacity-90 transition-opacity"
+                        >
+                          <span className="material-symbols-outlined text-[16px]">open_in_new</span>
+                          Abrir comprobante
+                        </a>
+                      </div>
+                    </div>
+                  ) : isPdf ? (
+                    <div className="w-full h-full flex flex-col">
+                      <object
+                        data={displayUrl}
+                        type="application/pdf"
+                        className="w-full h-[65vh] sm:h-[72vh] rounded-xl border border-white/10 shadow-lg"
+                      >
+                        <div className="flex flex-col items-center justify-center h-full p-8 text-center space-y-4 bg-white/[0.02] rounded-xl border border-white/5">
+                          <span className="material-symbols-outlined text-[48px] text-[var(--color-primary-fixed)]">picture_as_pdf</span>
+                          <p className="text-sm text-white font-medium">Este navegador o dispositivo no soporta previsualización de PDF incrustada.</p>
+                          <div className="flex flex-wrap justify-center gap-3">
+                            <a
+                              href={displayUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--color-primary-fixed)] text-black font-bold text-xs hover:opacity-90 transition-opacity"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">open_in_new</span>
+                              Abrir PDF en pestaña nueva
+                            </a>
+                            <a
+                              href={displayUrl}
+                              download="comprobante.pdf"
+                              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 text-white font-bold text-xs hover:bg-white/20 transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[16px]">download</span>
+                              Descargar
+                            </a>
+                          </div>
+                        </div>
+                      </object>
+                    </div>
+                  ) : comprobanteProxyUrl ? (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src={comprobanteProxyUrl}
+                      alt="Comprobante de pago"
+                      className="max-w-full max-h-[70vh] sm:max-h-[75vh] rounded-lg object-contain select-none shadow-lg"
+                      onError={() => setImgError(true)}
+                      draggable={false}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          )
+        })(),
+        document.body
+      )}
+
+      {/* ── Modal Despliegue de Información de Movimiento ── */}
+      {mounted && movimientoDetalle && createPortal(
+        (() => {
+          const m = movimientoDetalle
+          const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
+          const alumnoNombre = m.nombreUsuario || linkedTx?.nombre_usuario || null
+          const planNombre = m.planNombre || linkedTx?.nombre_plan || null
+          const comprobante = m.comprobanteUrl || linkedTx?.comprobante_url || null
+          const adminAprobador = m.adminAprobador || linkedTx?.adminQueAprobo || null
+          const fechaExacta = formatFechaExacta(m.fecha)
+          const horaExacta = formatHoraExacta(m.creadoEn || m.fecha)
+          const fechaSistema = formatFechaExacta(m.creadoEn)
+          const horaSistema = formatHoraExacta(m.creadoEn)
+          const esIngreso = m.tipo === 'ingreso'
+          const esPlanAprobado = m.origen === 'transaccion_aprobada' || !!linkedTx
+
+          return (
+            <div
+              onClick={() => setMovimientoDetalle(null)}
+              className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
+              style={{
+                paddingTop: 'max(env(safe-area-inset-top, 0px), 16px)',
+                paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+              }}
+            >
+              <div
+                className="relative w-full sm:max-w-2xl max-h-[92dvh] sm:max-h-[88vh] flex flex-col rounded-t-[28px] sm:rounded-3xl overflow-hidden bg-[#121214] border border-white/10 shadow-2xl my-0 sm:my-auto"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Tirador táctil móvil */}
+                <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0 bg-[#121214]">
+                  <div className="w-12 h-1.5 rounded-full bg-white/20" />
+                </div>
+
+                {/* Encabezado fijo */}
+                <div className="flex items-center justify-between px-5 sm:px-7 py-3.5 border-b border-white/10 bg-[#121214]/95 backdrop-blur-md shrink-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                      esIngreso
+                        ? 'bg-[var(--color-success-emerald)]/10 text-[var(--color-success-emerald)]'
+                        : 'bg-[var(--color-danger-crimson)]/10 text-[var(--color-danger-crimson)]'
+                    }`}>
+                      <span className="material-symbols-outlined text-[22px]">
+                        {esIngreso ? 'trending_up' : 'trending_down'}
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <Badge variant={esIngreso ? 'success' : 'danger'}>
+                          {esIngreso ? 'Ingreso' : 'Egreso'}
+                        </Badge>
+                        <Badge variant="default">
+                          {esPlanAprobado ? 'Suscripción' : 'Manual'}
+                        </Badge>
+                      </div>
+                      <h3 className="font-display text-base sm:text-lg font-bold text-white uppercase tracking-tight mt-0.5 truncate">
+                        Detalle del movimiento
+                      </h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMovimientoDetalle(null)}
+                    className="w-9 h-9 rounded-xl flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors shrink-0"
+                    title="Cerrar"
+                  >
+                    <span className="material-symbols-outlined text-[20px]">close</span>
+                  </button>
+                </div>
+
+                {/* Cuerpo con scroll interno */}
+                <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-4 sm:py-6 space-y-4 sm:space-y-5">
+                  {/* Monto & Descripción principal */}
+                  <div className="bg-white/[0.03] border border-white/5 rounded-2xl p-4 sm:p-5 space-y-2">
+                    <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60">Monto del movimiento</p>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className={`font-display text-2xl sm:text-display-md font-black tracking-tight ${
+                        esIngreso ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                      }`}>
+                        {esIngreso ? '+' : '−'}{COP.format(m.monto)}
+                      </p>
+                      <Badge variant="default" className="text-xs">
+                        {m.categoriaNombre}
+                      </Badge>
+                    </div>
+                    <p className="text-sm font-medium text-white/90 pt-1">
+                      {m.descripcion}
+                    </p>
                   </div>
 
+                  {/* Cuadrícula de Información General */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    {alumnoNombre && (
-                      <div>
-                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Alumno / Usuario</span>
-                        <span className="text-white font-semibold text-sm">{alumnoNombre}</span>
-                        {(m.usuarioId || linkedTx?.usuarioId) && (
-                          <span className="text-[10px] text-[var(--color-on-surface-variant)]/50 block font-mono">
-                            ID: {m.usuarioId || linkedTx?.usuarioId}
-                          </span>
-                        )}
+                    <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 sm:p-4 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                        <span className="material-symbols-outlined text-[14px]">calendar_today</span>
+                        Fecha registrada
                       </div>
-                    )}
+                      <p className="text-white font-medium capitalize">{fechaExacta}</p>
+                    </div>
 
-                    {planNombre && (
-                      <div>
-                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Plan</span>
-                        <span className="text-white font-semibold text-sm">{planNombre}</span>
+                    <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 sm:p-4 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                        <span className="material-symbols-outlined text-[14px]">schedule</span>
+                        Hora exacta
                       </div>
-                    )}
+                      <p className="text-[var(--color-primary-fixed)] font-semibold font-mono text-sm">{horaExacta}</p>
+                    </div>
 
-                    {linkedTx?.seleccion && (
-                      <div className="sm:col-span-2 bg-white/[0.03] rounded-xl p-3 text-xs text-white/80 space-y-1">
-                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Detalle de la solicitud</span>
-                        <p className="font-medium text-white">{resumenPlan(linkedTx.seleccion).titulo}</p>
-                        <p className="text-xs text-[var(--color-on-surface-variant)]/80">{resumenPlan(linkedTx.seleccion).subtitulo}</p>
+                    <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 sm:p-4 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                        <span className="material-symbols-outlined text-[14px]">category</span>
+                        Categoría
                       </div>
-                    )}
+                      <p className="text-white font-medium">{m.categoriaNombre || 'Sin categoría'}</p>
+                    </div>
 
-                    {comprobante && (
-                      <div className="sm:col-span-2 pt-1">
+                    <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-3.5 sm:p-4 space-y-1">
+                      <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)]/60 label-caps text-[10px]">
+                        <span className="material-symbols-outlined text-[14px]">source</span>
+                        Tipo de origen
+                      </div>
+                      <p className="text-white font-medium">
+                        {m.origen === 'transaccion_aprobada' ? 'Plan / suscripción aprobada' : 'Movimiento manual'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Contexto y observaciones */}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 text-[var(--color-on-surface-variant)] label-caps text-[10px]">
+                      <span className="material-symbols-outlined text-[15px] text-[var(--color-primary-fixed)]">notes</span>
+                      Contexto y observaciones adicionales
+                    </div>
+                    {m.contexto ? (
+                      <div className="bg-white/[0.04] border border-white/10 rounded-2xl p-4 text-sm text-white/90 leading-relaxed whitespace-pre-wrap">
+                        {m.contexto}
+                      </div>
+                    ) : (
+                      <div className="bg-white/[0.02] border border-dashed border-white/10 rounded-2xl p-4 text-xs text-[var(--color-on-surface-variant)]/60 flex items-center justify-between gap-3">
+                        <span>Sin contexto o notas adicionales registradas.</span>
                         <button
                           type="button"
-                          onClick={() => abrirComprobante(comprobante)}
-                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-[var(--color-primary-fixed)] font-bold transition-colors cursor-pointer"
+                          onClick={() => {
+                            const target = m
+                            setMovimientoDetalle(null)
+                            abrirEdicion(target)
+                          }}
+                          className="text-[var(--color-primary-fixed)] hover:underline font-bold text-xs shrink-0"
                         >
-                          <span className="material-symbols-outlined text-[17px]">receipt_long</span>
-                          Ver comprobante de pago adjunto
+                          + Agregar contexto
                         </button>
                       </div>
                     )}
+                  </div>
 
-                    {adminAprobador && (
-                      <div>
-                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Aprobado por</span>
-                        <span className="text-white/80 font-mono text-[11px]">{adminAprobador}</span>
+                  {/* Información de Transacción / Plan / Alumno */}
+                  {(alumnoNombre || planNombre || linkedTx || m.transaccionId) && (
+                    <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-4 sm:p-5 space-y-3">
+                      <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                        <div className="flex items-center gap-2">
+                          <span className="material-symbols-outlined text-[18px] text-[var(--color-primary-fixed)]">badge</span>
+                          <h4 className="label-caps text-xs text-white font-bold tracking-wider">
+                            Información de transacción & Alumno
+                          </h4>
+                        </div>
+                        {linkedTx?.solicitudId && (
+                          <Badge variant="primary">Plan personalizado</Badge>
+                        )}
                       </div>
-                    )}
 
-                    {m.transaccionId && (
-                      <div>
-                        <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">ID Transacción</span>
-                        <span className="text-white/80 font-mono text-[11px] truncate block">{m.transaccionId}</span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        {alumnoNombre && (
+                          <div>
+                            <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Alumno / Usuario</span>
+                            <span className="text-white font-semibold text-sm">{alumnoNombre}</span>
+                            {(m.usuarioId || linkedTx?.usuarioId) && (
+                              <span className="text-[10px] text-[var(--color-on-surface-variant)]/50 block font-mono">
+                                ID: {m.usuarioId || linkedTx?.usuarioId}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {planNombre && (
+                          <div>
+                            <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Plan</span>
+                            <span className="text-white font-semibold text-sm">{planNombre}</span>
+                          </div>
+                        )}
+
+                        {linkedTx?.seleccion && (
+                          <div className="sm:col-span-2 bg-white/[0.03] rounded-xl p-3 text-xs text-white/80 space-y-1">
+                            <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Detalle de la solicitud</span>
+                            <p className="font-medium text-white">{resumenPlan(linkedTx.seleccion).titulo}</p>
+                            <p className="text-xs text-[var(--color-on-surface-variant)]/80">{resumenPlan(linkedTx.seleccion).subtitulo}</p>
+                          </div>
+                        )}
+
+                        {comprobante && (
+                          <div className="sm:col-span-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => abrirComprobante(comprobante)}
+                              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-[var(--color-primary-fixed)] font-bold transition-colors cursor-pointer"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">receipt_long</span>
+                              Ver comprobante de pago adjunto
+                            </button>
+                          </div>
+                        )}
+
+                        {adminAprobador && (
+                          <div>
+                            <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">Aprobado por</span>
+                            <span className="text-white/80 font-mono text-[11px]">{adminAprobador}</span>
+                          </div>
+                        )}
+
+                        {m.transaccionId && (
+                          <div>
+                            <span className="text-[var(--color-on-surface-variant)]/60 block text-[10px] label-caps">ID Transacción</span>
+                            <span className="text-white/80 font-mono text-[11px] truncate block">{m.transaccionId}</span>
+                          </div>
+                        )}
                       </div>
+                    </div>
+                  )}
+
+                  {/* Metadatos y Auditoría del sistema */}
+                  <div className="pt-2 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--color-on-surface-variant)]/50">
+                    <span>Registrado: {fechaSistema} - {horaSistema}</span>
+                    {m.actualizadoEn && (
+                      <span>Modificado: {formatFechaExacta(m.actualizadoEn)} {formatHoraExacta(m.actualizadoEn)}</span>
                     )}
                   </div>
                 </div>
-              )}
 
-              {/* Metadatos y Auditoría del sistema */}
-              <div className="pt-2 border-t border-white/5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[var(--color-on-surface-variant)]/50">
-                <span>Registrado en sistema: {fechaSistema} a las {horaSistema}</span>
-                {m.actualizadoEn && (
-                  <span>Última modificación: {formatFechaExacta(m.actualizadoEn)} {formatHoraExacta(m.actualizadoEn)}</span>
-                )}
-              </div>
-
-              {/* Botones de acción */}
-              <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-white/10">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const target = m
-                    setMovimientoDetalle(null)
-                    abrirEdicion(target)
-                  }}
-                >
-                  <span className="material-symbols-outlined text-[16px]">edit</span>
-                  Editar movimiento
-                </Button>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  onClick={() => {
-                    const target = m
-                    setMovimientoDetalle(null)
-                    confirmarEliminacion(target)
-                  }}
-                >
-                  <span className="material-symbols-outlined text-[16px]">delete</span>
-                  Eliminar
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setMovimientoDetalle(null)}
-                >
-                  Cerrar
-                </Button>
+                {/* Pie fijo con acciones */}
+                <div className="flex flex-wrap items-center justify-end gap-2.5 px-5 sm:px-7 py-3 border-t border-white/10 bg-[#121214]/95 backdrop-blur-md shrink-0">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const target = m
+                      setMovimientoDetalle(null)
+                      abrirEdicion(target)
+                    }}
+                  >
+                    <span className="material-symbols-outlined text-[16px]">edit</span>
+                    Editar
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => {
+                      const target = m
+                      setMovimientoDetalle(null)
+                      confirmarEliminacion(target)
+                    }}
+                  >
+                    <span className="material-symbols-outlined text-[16px]">delete</span>
+                    Eliminar
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setMovimientoDetalle(null)}
+                  >
+                    Cerrar
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
-        )
-      })()}
+          )
+        })(),
+        document.body
+      )}
 
       {/* ── Modal editar movimiento ── */}
-      {movimientoAEditar && (
+      {mounted && movimientoAEditar && createPortal(
         <div
           onClick={() => { if (!guardandoEdicion) setMovimientoAEditar(null) }}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden"
+          style={{
+            paddingTop: 'max(env(safe-area-inset-top, 0px), 16px)',
+            paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+          }}
         >
           <div
-            className="relative w-full max-w-lg rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5 my-auto"
+            className="relative w-full sm:max-w-lg max-h-[92dvh] sm:max-h-[90vh] flex flex-col rounded-t-[28px] sm:rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl my-0 sm:my-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+            {/* Tirador táctil móvil */}
+            <div className="sm:hidden pt-3 pb-1 flex justify-center shrink-0 bg-[#111]">
+              <div className="w-12 h-1.5 rounded-full bg-white/20" />
+            </div>
+
+            {/* Encabezado fijo */}
+            <div className="flex items-center justify-between px-5 sm:px-6 py-3.5 border-b border-white/10 bg-[#111]/95 backdrop-blur-md shrink-0">
               <div className="flex items-center gap-2.5">
                 <span className="material-symbols-outlined text-[22px] text-[var(--color-primary-fixed)]">edit_note</span>
-                <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                <h3 className="font-display text-base sm:text-lg font-bold text-white uppercase tracking-tight">
                   Editar movimiento
                 </h3>
               </div>
@@ -1574,14 +1696,15 @@ export default function FinanzasPage() {
               </button>
             </div>
 
-            {movimientoAEditar.origen === 'transaccion_aprobada' && (
-              <div className="bg-[rgba(230,255,0,0.06)] border border-[rgba(230,255,0,0.2)] rounded-xl p-3 text-xs text-white/80 flex items-start gap-2">
-                <span className="material-symbols-outlined text-[16px] text-[var(--color-primary-fixed)] shrink-0 mt-0.5">info</span>
-                <span>Este movimiento fue registrado automáticamente por una transacción de suscripción aprobada.</span>
-              </div>
-            )}
+            {/* Cuerpo con scroll interno */}
+            <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-4">
+              {movimientoAEditar.origen === 'transaccion_aprobada' && (
+                <div className="bg-[rgba(230,255,0,0.06)] border border-[rgba(230,255,0,0.2)] rounded-xl p-3 text-xs text-white/80 flex items-start gap-2">
+                  <span className="material-symbols-outlined text-[16px] text-[var(--color-primary-fixed)] shrink-0 mt-0.5">info</span>
+                  <span>Este movimiento fue registrado automáticamente por una suscripción aprobada.</span>
+                </div>
+              )}
 
-            <div className="space-y-4">
               <div className="flex gap-3">
                 {(['egreso', 'ingreso'] as const).map((tipo) => (
                   <button
@@ -1619,11 +1742,11 @@ export default function FinanzasPage() {
                   placeholder="Detalles adicionales, observaciones o notas..."
                   rows={2}
                   maxLength={500}
-                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-3.5 text-sm text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none resize-none"
+                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-5 py-3 text-sm text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none resize-none"
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
                   label="Monto (COP)"
                   inputMode="numeric"
@@ -1645,7 +1768,7 @@ export default function FinanzasPage() {
                 <select
                   value={editCategoriaId}
                   onChange={(e) => setEditCategoriaId(e.target.value)}
-                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-4 text-sm text-white focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-5 py-3.5 text-sm text-white focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
                 >
                   <option value="" disabled>Elige una categoría…</option>
                   {categoriasDelTipoEdit.map((c) => (
@@ -1668,25 +1791,31 @@ export default function FinanzasPage() {
               {errorEdicion && (
                 <p className="text-xs text-[var(--color-danger-crimson)]">{errorEdicion}</p>
               )}
+            </div>
 
-              <div className="flex gap-3 pt-2">
-                <Button fullWidth loading={guardandoEdicion} onClick={guardarEdicion}>
-                  Guardar cambios
-                </Button>
-                <Button variant="ghost" disabled={guardandoEdicion} onClick={() => setMovimientoAEditar(null)}>
-                  Cancelar
-                </Button>
-              </div>
+            {/* Pie fijo de acciones */}
+            <div className="flex gap-3 px-5 sm:px-6 py-3.5 border-t border-white/10 bg-[#111]/95 backdrop-blur-md shrink-0">
+              <Button fullWidth loading={guardandoEdicion} onClick={guardarEdicion}>
+                Guardar cambios
+              </Button>
+              <Button variant="ghost" disabled={guardandoEdicion} onClick={() => setMovimientoAEditar(null)}>
+                Cancelar
+              </Button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ── Modal confirmar eliminación movimiento ── */}
-      {movimientoAEliminar && (
+      {mounted && movimientoAEliminar && createPortal(
         <div
           onClick={() => { if (!eliminandoMovimiento) setMovimientoAEliminar(null) }}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          style={{
+            paddingTop: 'max(env(safe-area-inset-top, 0px), 16px)',
+            paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
+          }}
         >
           <div
             className="relative w-full max-w-md rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5"
@@ -1752,14 +1881,19 @@ export default function FinanzasPage() {
               </Button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ── Modal confirmar eliminación transacción ── */}
-      {transaccionAEliminar && (
+      {mounted && transaccionAEliminar && createPortal(
         <div
           onClick={() => { if (!eliminandoTransaccion) setTransaccionAEliminar(null) }}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[120] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          style={{
+            paddingTop: 'max(env(safe-area-inset-top, 0px), 16px)',
+            paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
+          }}
         >
           <div
             className="relative w-full max-w-md rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5"
@@ -1820,7 +1954,8 @@ export default function FinanzasPage() {
               </Button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </GuardedShell>
   )
