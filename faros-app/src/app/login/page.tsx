@@ -16,9 +16,10 @@ import { motion } from 'motion/react'
 import { useAuth } from '@/contexts/AuthContext'
 import { Button, Input, FarosWordmark } from '@/components/ui'
 import { WaterBackground } from '@/components/shared/WaterBackground'
+import { MetaLevelWatermark } from '@/components/shared/MetaLevelWatermark'
 
 const ROLE_HOME: Record<string, string> = {
-  alumno: '/dashboard', entrenador: '/portal', admin: '/admin',
+  estudiante: '/dashboard', profesor: '/portal', admin: '/admin',
 }
 
 // Lee ?next= y sólo acepta rutas internas (evita open-redirect).
@@ -33,6 +34,7 @@ export default function LoginPage() {
   const { user, loading: authLoading, signIn, error, clearError, isMockMode } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [mostrarPassword, setMostrarPassword] = useState(false)
   const [loading, setLoading] = useState(false)
 
   // Arranca en false (igual en servidor y cliente) y sólo pasa a true
@@ -49,7 +51,7 @@ export default function LoginPage() {
   // Con sesión activa el login no aporta nada: directo al destino/panel.
   useEffect(() => {
     if (!authLoading && user) {
-      router.replace(getNext() ?? ROLE_HOME[user.role] ?? '/dashboard')
+      router.replace(getNext() ?? ROLE_HOME[user.rol] ?? '/dashboard')
     }
   }, [user, authLoading, router])
 
@@ -62,11 +64,18 @@ export default function LoginPage() {
     if (res.ok && res.role) router.replace(getNext() ?? ROLE_HOME[res.role] ?? '/dashboard')
   }
 
-  const demos = [
-    { label: 'Alumno', email: 'alumno@faros.com' },
-    { label: 'Entrenador', email: 'entrenador@faros.com' },
+  // Atajos de la demo. Con el literal de NODE_ENV el bundler elimina
+  // este bloque en producción, así ni los correos ni la contraseña de
+  // prueba llegan al navegador del usuario final.
+  const DEMO_UI = process.env.NODE_ENV !== 'production'
+  // Los correos coinciden con MOCK_USERS del AuthContext: si se
+  // desalinean, los atajos dejan de iniciar sesión.
+  const demos = DEMO_UI ? [
+    { label: 'Estudiante', email: 'estudiante@faros.com' },
+    { label: 'Virtual', email: 'virtual@faros.com' },
+    { label: 'Profesor', email: 'profesor@faros.com' },
     { label: 'Admin', email: 'admin@faros.com' },
-  ]
+  ] : []
 
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-2 relative">
@@ -111,7 +120,7 @@ export default function LoginPage() {
       </div>
 
       {/* ── RIGHT: Login form ── */}
-      <div className="flex items-center justify-center px-5 py-10 relative">
+      <div className="flex flex-col items-center justify-center px-5 py-10 relative">
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -171,9 +180,26 @@ export default function LoginPage() {
               required autoComplete="email"
             />
             <Input
-              label="Contraseña" type="password" placeholder="••••••••"
-              value={password} onChange={(e) => setPassword(e.target.value)}
-              required autoComplete="current-password"
+              label="Contraseña"
+              type={mostrarPassword ? 'text' : 'password'}
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              autoComplete="current-password"
+              endAdornment={
+                <button
+                  type="button"
+                  onClick={() => setMostrarPassword((v) => !v)}
+                  className="p-1 rounded-lg text-[var(--color-on-surface-variant)]/60 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                  aria-label={mostrarPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                  tabIndex={-1}
+                >
+                  <span className="material-symbols-outlined text-[20px]">
+                    {mostrarPassword ? 'visibility_off' : 'visibility'}
+                  </span>
+                </button>
+              }
             />
 
             {error && (
@@ -191,7 +217,14 @@ export default function LoginPage() {
             </Button>
           </form>
 
-          {isMockMode && (
+          <p className="mt-6 text-center text-sm text-[var(--color-on-surface-variant)]/60">
+            ¿No tienes cuenta?{' '}
+            <Link href="/registro" className="text-[var(--color-primary-fixed)] hover:underline font-bold">
+              Regístrate aquí
+            </Link>
+          </p>
+
+          {DEMO_UI && isMockMode && (
             <div className="mt-8">
               <div className="flex items-center gap-3 mb-4">
                 <div className="flex-1 h-px bg-white/10" />
@@ -211,6 +244,11 @@ export default function LoginPage() {
             </div>
           )}
         </motion.div>
+        
+        {/* ── MetaLevel Code Watermark ── */}
+        <div className="mt-8 z-10">
+          <MetaLevelWatermark />
+        </div>
       </div>
     </div>
   )

@@ -2,21 +2,40 @@
 
 // ============================================================
 // FAROS — Admin · Finanzas
-// Requisitos (notas ④):
-//  - Estadísticas de ingresos / egresos / registros / balance
-//  - Aprobar (o rechazar) una nueva transacción a su programa
-//  - Historial de movimientos
-// Montos en pesos colombianos (COP).
+// Lee colecciones `transacciones` y `movimientos`.
+// Aprobar transacción → crea suscripción + movimiento ingreso.
+// Rechazar → marca como rechazada con motivo.
 // ============================================================
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'motion/react'
 import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
-import { Card, Badge, Button } from '@/components/ui'
-import { ROSTER, describirPlan } from '@/lib/planes'
+import { Card, Badge, Button, Input, Spinner } from '@/components/ui'
+import {
+  getTransacciones, getMovimientosDesde, aprobarTransaccion,
+  getCategorias, addMovimiento, crearCategoria,
+  updateMovimiento, eliminarMovimiento, eliminarTransaccion,
+} from '@/lib/firestore'
+import type { Transaccion, Movimiento, Categoria } from '@/lib/types'
+import { fmtCOP, resumenPlan } from '@/lib/planes'
+import { BarraIngresosEgresos, TortaEgresosPorCategoria } from '@/components/admin/FinanzasCharts'
+import { exportarFinanzasExcel, exportarReporteIA } from '@/lib/exportarExcel'
+import { diasHastaFinDeMesColombia } from '@/lib/recurrencia'
+
+const PALETA_CATEGORIAS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#008300', '#9085e9', '#e66767']
+const NUEVA_CATEGORIA = '__nueva__'
 
 const EASE = [0.22, 1, 0.36, 1] as const
+const COP = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
+
+function timestampToInputDate(ts: number): string {
+  const d = new Date(ts)
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}`
+}
 
 function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: number }) {
   return (
@@ -28,265 +47,1357 @@ function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: nu
   )
 }
 
-const COP = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
-
-// ── Datos de ejemplo (se reemplazan por Firestore) ──
-const INGRESOS_MES = 42_850_000
-const EGRESOS_MES = 12_400_000
-const BALANCE = INGRESOS_MES - EGRESOS_MES
-const REGISTROS_MES = 38
-
-const FLUJO = [
-  { mes: 'ENE', ing: 62, egr: 28 }, { mes: 'FEB', ing: 74, egr: 34 },
-  { mes: 'MAR', ing: 58, egr: 40 }, { mes: 'ABR', ing: 86, egr: 30 },
-  { mes: 'MAY', ing: 78, egr: 45 }, { mes: 'JUN', ing: 91, egr: 38 },
-]
-
-type Transaccion = {
-  id: string
-  nombre: string
-  programa: string
-  monto: number
-  metodo: string
-  fecha: string
-}
-
-// Pagos pendientes de aprobar: cada uno corresponde al PLAN REAL del
-// atleta en el roster, con la tarifa que calcula lib/planes.ts.
-const PENDIENTES_INICIALES: Transaccion[] = ROSTER.slice(0, 3).map((a, i) => {
-  const info = describirPlan(a.plan)
-  return {
-    id: `t${i + 1}`,
-    nombre: a.nombre,
-    programa: `${info.titulo} · ${info.frecuenciaLabel}`,
-    monto: info.precioMensual,
-    metodo: ['Nequi', 'Bancolombia', 'Daviplata'][i] ?? 'Nequi',
-    fecha: ['Hoy · 08:12 AM', 'Hoy · 07:40 AM', 'Ayer · 06:20 PM'][i] ?? 'Hoy',
-  }
-})
-
-const infoValentina = describirPlan(ROSTER[3].plan)
-const infoMariana = describirPlan(ROSTER[5].plan)
-
-const HISTORIAL: (Transaccion & { tipo: 'ingreso' | 'egreso'; estado: 'Aprobado' | 'Registrado' })[] = [
-  { id: 'h1', nombre: ROSTER[3].nombre, programa: `${infoValentina.titulo} · ${infoValentina.frecuenciaLabel}`, monto: infoValentina.precioMensual, metodo: 'Nequi', fecha: '14 Jul', tipo: 'ingreso', estado: 'Aprobado' },
-  { id: 'h2', nombre: 'Mantenimiento Piscina A', programa: 'Egreso operativo', monto: 1_800_000, metodo: 'Transferencia', fecha: '12 Jul', tipo: 'egreso', estado: 'Registrado' },
-  { id: 'h3', nombre: ROSTER[5].nombre, programa: `${infoMariana.titulo} · ${infoMariana.frecuenciaLabel}`, monto: infoMariana.precioMensual, metodo: 'Bancolombia', fecha: '11 Jul', tipo: 'ingreso', estado: 'Aprobado' },
-  { id: 'h4', nombre: 'Nómina entrenadores', programa: 'Egreso operativo', monto: 6_200_000, metodo: 'Transferencia', fecha: '05 Jul', tipo: 'egreso', estado: 'Registrado' },
-]
-
-function ini(nombre: string) {
-  return nombre.split(' ').filter(Boolean).map((p) => p[0]).slice(0, 2).join('').toUpperCase()
-}
-
 export default function FinanzasPage() {
-  const { authorized, loading } = useRoleGuard(['admin'])
-  const [pendientes, setPendientes] = useState(PENDIENTES_INICIALES)
-  const maxFlujo = 100
+  const { authorized, loading, user } = useRoleGuard(['admin'])
+  const [transacciones, setTransacciones] = useState<Transaccion[]>([])
+  const [movimientos, setMovimientos] = useState<Movimiento[]>([])
+  const [categorias, setCategorias] = useState<Categoria[]>([])
+  const [cargando, setCargando] = useState(true)
+  const [procesando, setProcesando] = useState<string | null>(null)
+  const [motivoRechazo, setMotivoRechazo] = useState<Record<string, string>>({})
+  const [mostrarRechazo, setMostrarRechazo] = useState<string | null>(null)
 
-  const kpis = useMemo(() => [
-    { label: 'Ingresos del mes', value: COP.format(INGRESOS_MES), icon: 'trending_up', tone: 'success' as const, delta: '+12.5%' },
-    { label: 'Egresos del mes', value: COP.format(EGRESOS_MES), icon: 'trending_down', tone: 'danger' as const, delta: '−3.2%' },
-    { label: 'Balance neto', value: COP.format(BALANCE), icon: 'account_balance', tone: 'primary' as const },
-    { label: 'Registros nuevos', value: String(REGISTROS_MES), icon: 'group_add', tone: 'primary' as const, sub: 'este mes' },
-  ], [])
+  // ── Registrar movimiento manual ──
+  const [mostrarForm, setMostrarForm] = useState(false)
+  const [formTipo, setFormTipo] = useState<'ingreso' | 'egreso'>('egreso')
+  const [formCategoriaId, setFormCategoriaId] = useState('')
+  const [formNuevaCategoria, setFormNuevaCategoria] = useState('')
+  const [formMonto, setFormMonto] = useState('')
+  const [formDescripcion, setFormDescripcion] = useState('')
+  const [formFecha, setFormFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  const [guardandoMovimiento, setGuardandoMovimiento] = useState(false)
+  const [errorMovimiento, setErrorMovimiento] = useState<string | null>(null)
 
-  function resolver(id: string) {
-    setPendientes((prev) => prev.filter((t) => t.id !== id))
+  // ── Edición y eliminación de movimientos ──
+  const [movimientoAEditar, setMovimientoAEditar] = useState<Movimiento | null>(null)
+  const [editTipo, setEditTipo] = useState<'ingreso' | 'egreso'>('egreso')
+  const [editCategoriaId, setEditCategoriaId] = useState('')
+  const [editNuevaCategoria, setEditNuevaCategoria] = useState('')
+  const [editMonto, setEditMonto] = useState('')
+  const [editDescripcion, setEditDescripcion] = useState('')
+  const [editFecha, setEditFecha] = useState('')
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false)
+  const [errorEdicion, setErrorEdicion] = useState<string | null>(null)
+
+  const [movimientoAEliminar, setMovimientoAEliminar] = useState<Movimiento | null>(null)
+  const [eliminandoMovimiento, setEliminandoMovimiento] = useState(false)
+
+  // ── Eliminación de transacción ──
+  const [transaccionAEliminar, setTransaccionAEliminar] = useState<Transaccion | null>(null)
+  const [eliminandoTransaccion, setEliminandoTransaccion] = useState(false)
+  // Override opcional del monto por tx (descuento acordado entre admin y alumno).
+  // Si queda vacío, se cobra el precio congelado en la transacción.
+  const [montoOverride, setMontoOverride] = useState<Record<string, string>>({})
+  const [diasOverride, setDiasOverride] = useState<Record<string, string>>({})
+  const [comprobanteModal, setComprobanteModal] = useState<string | null>(null)
+  const [comprobanteProxyUrl, setComprobanteProxyUrl] = useState<string | null>(null)
+  const [imgError, setImgError] = useState(false)
+  const [imgLoading, setImgLoading] = useState(false)
+
+  // ── Reporte financiero con IA (Gemini) ──
+  // Sube el mismo Excel que ya se puede exportar arriba; el cliente lo
+  // parsea (misma lib `xlsx` del export) y solo manda las filas al
+  // servidor. Sin persistencia: el historial vive en este estado y se
+  // reenvía completo en cada pregunta de seguimiento.
+  const [datosIA, setDatosIA] = useState<{ movimientos: unknown[]; transacciones: unknown[] } | null>(null)
+  const [historialIA, setHistorialIA] = useState<{ rol: 'user' | 'model'; texto: string }[]>([])
+  const [cargandoIA, setCargandoIA] = useState(false)
+  const [preguntaIA, setPreguntaIA] = useState('')
+  const [errorIA, setErrorIA] = useState<string | null>(null)
+
+  useEffect(() => {
+    // Sin tope de cantidad — "Balance" es un total histórico, no un
+    // periodo acotado, así que no se puede recortar por cantidad.
+    Promise.all([getTransacciones(), getMovimientosDesde(0), getCategorias()])
+      .then(([ts, ms, cs]) => { setTransacciones(ts); setMovimientos(ms); setCategorias(cs) })
+      .catch(console.error)
+      .finally(() => setCargando(false))
+  }, [])
+
+  const categoriasDelTipo = useMemo(
+    () => categorias.filter((c) => c.tipo === formTipo),
+    [categorias, formTipo],
+  )
+
+  async function registrarMovimiento() {
+    setErrorMovimiento(null)
+
+    const montoNum = Number(formMonto.replace(/[.\s]/g, ''))
+    if (!Number.isFinite(montoNum) || montoNum <= 0) {
+      setErrorMovimiento('El monto debe ser un número mayor a 0.')
+      return
+    }
+    if (!formDescripcion.trim()) {
+      setErrorMovimiento('Escribe una descripción.')
+      return
+    }
+    if (!formCategoriaId) {
+      setErrorMovimiento('Elige una categoría.')
+      return
+    }
+    if (formCategoriaId === NUEVA_CATEGORIA && !formNuevaCategoria.trim()) {
+      setErrorMovimiento('Escribe el nombre de la nueva categoría.')
+      return
+    }
+
+    setGuardandoMovimiento(true)
+    try {
+      let categoriaId = formCategoriaId
+      let categoriaNombre = categorias.find((c) => c.id === categoriaId)?.nombre ?? ''
+
+      if (categoriaId === NUEVA_CATEGORIA) {
+        const nombre = formNuevaCategoria.trim()
+        const color = PALETA_CATEGORIAS[categoriasDelTipo.length % PALETA_CATEGORIAS.length]
+        categoriaId = await crearCategoria({ nombre, tipo: formTipo, color })
+        categoriaNombre = nombre
+        setCategorias((prev) => [...prev, { id: categoriaId, categoriaId, nombre, tipo: formTipo, color }])
+      }
+
+      // Mediodía local — evita que el corrimiento de zona horaria empuje
+      // la fecha elegida al día anterior/siguiente.
+      const fecha = new Date(`${formFecha}T12:00:00`).getTime()
+
+      await addMovimiento({
+        tipo: formTipo, monto: montoNum, categoriaId, categoriaNombre,
+        descripcion: formDescripcion.trim(), fecha, origen: 'manual', transaccionId: null,
+      })
+
+      setMovimientos((prev) => [
+        {
+          id: `local-${Date.now()}`, movimientoId: '', tipo: formTipo, monto: montoNum,
+          categoriaId, categoriaNombre, descripcion: formDescripcion.trim(),
+          fecha, origen: 'manual', transaccionId: null, creadoEn: Date.now(),
+        },
+        ...prev,
+      ])
+
+      setFormMonto('')
+      setFormDescripcion('')
+      setFormCategoriaId('')
+      setFormNuevaCategoria('')
+      setMostrarForm(false)
+    } catch (err: any) {
+      setErrorMovimiento(err.message ?? 'No se pudo registrar el movimiento.')
+    } finally {
+      setGuardandoMovimiento(false)
+    }
+  }
+
+  const categoriasDelTipoEdit = useMemo(
+    () => categorias.filter((c) => c.tipo === editTipo),
+    [categorias, editTipo],
+  )
+
+  function abrirEdicion(m: Movimiento) {
+    setMovimientoAEditar(m)
+    setEditTipo(m.tipo)
+    setEditMonto(String(m.monto))
+    setEditDescripcion(m.descripcion)
+    setEditFecha(timestampToInputDate(m.fecha))
+    setEditCategoriaId(m.categoriaId || '')
+    setEditNuevaCategoria('')
+    setErrorEdicion(null)
+  }
+
+  async function guardarEdicion() {
+    if (!movimientoAEditar) return
+    setErrorEdicion(null)
+
+    const montoNum = Number(editMonto.replace(/[.\s]/g, ''))
+    if (!Number.isFinite(montoNum) || montoNum <= 0) {
+      setErrorEdicion('El monto debe ser un número mayor a 0.')
+      return
+    }
+    if (!editDescripcion.trim()) {
+      setErrorEdicion('Escribe una descripción.')
+      return
+    }
+    if (!editCategoriaId) {
+      setErrorEdicion('Elige una categoría.')
+      return
+    }
+    if (editCategoriaId === NUEVA_CATEGORIA && !editNuevaCategoria.trim()) {
+      setErrorEdicion('Escribe el nombre de la nueva categoría.')
+      return
+    }
+
+    setGuardandoEdicion(true)
+    try {
+      let categoriaId = editCategoriaId
+      let categoriaNombre = categorias.find((c) => c.id === categoriaId)?.nombre ?? ''
+
+      if (categoriaId === NUEVA_CATEGORIA) {
+        const nombre = editNuevaCategoria.trim()
+        const color = PALETA_CATEGORIAS[categoriasDelTipoEdit.length % PALETA_CATEGORIAS.length]
+        categoriaId = await crearCategoria({ nombre, tipo: editTipo, color })
+        categoriaNombre = nombre
+        setCategorias((prev) => [...prev, { id: categoriaId, categoriaId, nombre, tipo: editTipo, color }])
+      }
+
+      const fecha = new Date(`${editFecha}T12:00:00`).getTime()
+      const idDoc = movimientoAEditar.id || movimientoAEditar.movimientoId
+
+      await updateMovimiento(idDoc, {
+        tipo: editTipo,
+        monto: montoNum,
+        categoriaId,
+        categoriaNombre,
+        descripcion: editDescripcion.trim(),
+        fecha,
+      })
+
+      setMovimientos((prev) =>
+        prev.map((item) =>
+          (item.id === idDoc || item.movimientoId === idDoc)
+            ? {
+                ...item,
+                tipo: editTipo,
+                monto: montoNum,
+                categoriaId,
+                categoriaNombre,
+                descripcion: editDescripcion.trim(),
+                fecha,
+                actualizadoEn: Date.now(),
+              }
+            : item,
+        ),
+      )
+
+      setMovimientoAEditar(null)
+    } catch (err: any) {
+      setErrorEdicion(err.message ?? 'No se pudo actualizar el movimiento.')
+    } finally {
+      setGuardandoEdicion(false)
+    }
+  }
+
+  function confirmarEliminacion(m: Movimiento) {
+    setMovimientoAEliminar(m)
+  }
+
+  async function ejecutarEliminacion() {
+    if (!movimientoAEliminar) return
+    setEliminandoMovimiento(true)
+    try {
+      const idDoc = movimientoAEliminar.id || movimientoAEliminar.movimientoId
+      await eliminarMovimiento(idDoc)
+      setMovimientos((prev) => prev.filter((m) => m.id !== idDoc && m.movimientoId !== idDoc))
+      setMovimientoAEliminar(null)
+    } catch (err: any) {
+      alert(err.message ?? 'No se pudo eliminar el movimiento.')
+    } finally {
+      setEliminandoMovimiento(false)
+    }
+  }
+
+  async function ejecutarEliminacionTransaccion() {
+    if (!transaccionAEliminar) return
+    setEliminandoTransaccion(true)
+    try {
+      await eliminarTransaccion(transaccionAEliminar.id)
+      setTransacciones((prev) => prev.filter((t) => t.id !== transaccionAEliminar.id))
+      setTransaccionAEliminar(null)
+    } catch (err: any) {
+      alert(err.message ?? 'No se pudo eliminar la transacción.')
+    } finally {
+      setEliminandoTransaccion(false)
+    }
+  }
+
+  const pendientes = useMemo(() => transacciones.filter((t) => t.estado === 'pendiente'), [transacciones])
+  const historial = useMemo(() => transacciones.filter((t) => t.estado !== 'pendiente'), [transacciones])
+
+  const ingresosTotal = useMemo(
+    () => movimientos.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + m.monto, 0),
+    [movimientos],
+  )
+  const egresosTotal = useMemo(
+    () => movimientos.filter((m) => m.tipo === 'egreso').reduce((s, m) => s + m.monto, 0),
+    [movimientos],
+  )
+
+  async function aprobar(t: Transaccion) {
+    if (!user) return
+
+    // Determinar el monto final: override del admin (si escribió algo) o monto de la tx.
+    const overrideStr = montoOverride[t.id]?.trim() ?? ''
+    let montoFinal = t.monto
+    if (overrideStr !== '') {
+      const parsed = Number(overrideStr.replace(/[.\s]/g, ''))
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        alert('El monto override debe ser un número mayor a 0.')
+        return
+      }
+      montoFinal = parsed
+    }
+    if (!Number.isFinite(montoFinal) || montoFinal <= 0) {
+      alert('Esta transacción no tiene monto definido. Escribe uno en el campo "Ajustar monto".')
+      return
+    }
+
+    const overrideDiasStr = diasOverride[t.id]?.trim() ?? ''
+    let diasFinal: number | undefined = undefined
+    if (overrideDiasStr !== '') {
+      const parsedDias = parseInt(overrideDiasStr, 10)
+      if (isNaN(parsedDias) || parsedDias <= 0) {
+        alert('La duración en días debe ser un número mayor a 0.')
+        return
+      }
+      diasFinal = parsedDias
+    }
+
+    const alumno = t.nombre_usuario ?? t.usuarioId
+    const plan = t.nombre_plan ?? 'Plan solicitado'
+    const msg = `Aprobar el pago de ${alumno}:\n\n  Plan: ${plan}\n  Cobrar: ${fmtCOP(montoFinal)}${diasFinal ? `\n  Duración: ${diasFinal} días` : ''}\n\n¿Continuar?`
+    if (!window.confirm(msg)) return
+
+    setProcesando(t.id)
+    try {
+      const opts: { montoOverride?: number; diasOverride?: number } = {}
+      if (overrideStr !== '') opts.montoOverride = montoFinal
+      if (diasFinal !== undefined) opts.diasOverride = diasFinal
+      await aprobarTransaccion(t.id, user.uid, Object.keys(opts).length > 0 ? opts : undefined)
+      setTransacciones((prev) => prev.map((x) => x.id === t.id
+        ? { ...x, estado: 'aprobada', monto: montoFinal } : x))
+      getMovimientosDesde(0).then(setMovimientos).catch(console.error)
+    } catch (err: any) {
+      console.error(err)
+      alert(err?.message ?? 'No se pudo aprobar la transacción. Intenta de nuevo.')
+    } finally {
+      setProcesando(null)
+    }
+  }
+
+  async function rechazar(t: Transaccion) {
+    if (!user) return
+    const motivo = motivoRechazo[t.id] ?? 'Sin motivo especificado'
+    setProcesando(t.id)
+    try {
+      const { getAuth } = await import('firebase/auth')
+      const idToken = await getAuth().currentUser?.getIdToken()
+      if (!idToken) throw new Error('Sesión expirada')
+
+      const res = await fetch(`/api/transacciones/${t.id}/rechazar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
+        body: JSON.stringify({ motivo }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.error ?? `HTTP ${res.status}`)
+      }
+      setTransacciones((prev) => prev.map((x) => x.id === t.id
+        ? { ...x, estado: 'rechazada', motivo_rechazo: motivo, comprobante_url: null }
+        : x))
+      setMostrarRechazo(null)
+    } catch (err: any) {
+      console.error(err)
+      alert(err?.message ?? 'No se pudo rechazar la transacción.')
+    } finally {
+      setProcesando(null)
+    }
+  }
+
+  async function llamarIA(payload: { movimientos: unknown[]; transacciones: unknown[]; historial: { rol: 'user' | 'model'; texto: string }[] }) {
+    const { getAuth } = await import('firebase/auth')
+    const idToken = await getAuth().currentUser?.getIdToken()
+    if (!idToken) throw new Error('Sesión expirada')
+
+    const res = await fetch('/api/admin/finanzas/ia', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify(payload),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`)
+    return data.texto as string
+  }
+
+  async function subirExcelYAnalizar(file: File) {
+    setErrorIA(null)
+    setCargandoIA(true)
+    try {
+      const XLSX = await import('xlsx')
+      const buf = await file.arrayBuffer()
+      const wb = XLSX.read(buf, { type: 'array' })
+      const hojaMov = wb.Sheets['Movimientos']
+      const hojaTx = wb.Sheets['Transacciones']
+      const movimientos = hojaMov ? XLSX.utils.sheet_to_json(hojaMov) : []
+      const transacciones = hojaTx ? XLSX.utils.sheet_to_json(hojaTx) : []
+      if (movimientos.length === 0 && transacciones.length === 0) {
+        throw new Error('Ese archivo no tiene datos en las hojas "Movimientos" o "Transacciones". ¿Es el Excel exportado desde este panel?')
+      }
+
+      setDatosIA({ movimientos, transacciones })
+      const texto = await llamarIA({ movimientos, transacciones, historial: [] })
+      setHistorialIA([{ rol: 'model', texto }])
+    } catch (err: any) {
+      setErrorIA(err?.message ?? 'No se pudo generar el reporte.')
+    } finally {
+      setCargandoIA(false)
+    }
+  }
+
+  async function preguntarIA() {
+    const pregunta = preguntaIA.trim()
+    if (!pregunta || !datosIA || cargandoIA) return
+
+    setErrorIA(null)
+    setPreguntaIA('')
+    const nuevoHistorial: { rol: 'user' | 'model'; texto: string }[] = [...historialIA, { rol: 'user', texto: pregunta }]
+    setHistorialIA(nuevoHistorial)
+    setCargandoIA(true)
+    try {
+      const texto = await llamarIA({ ...datosIA, historial: nuevoHistorial })
+      setHistorialIA([...nuevoHistorial, { rol: 'model', texto }])
+    } catch (err: any) {
+      setErrorIA(err?.message ?? 'No se pudo obtener la respuesta.')
+    } finally {
+      setCargandoIA(false)
+    }
+  }
+
+  function reiniciarIA() {
+    setDatosIA(null)
+    setHistorialIA([])
+    setErrorIA(null)
+    setPreguntaIA('')
   }
 
   return (
     <GuardedShell authorized={authorized} loading={loading} title="Finanzas">
       <div className="space-y-8">
 
-        {/* ── Header ── */}
         <Reveal>
-          <div>
-            <p className="label-caps text-[var(--color-primary-fixed)] mb-3 tracking-[0.3em]">Movimientos del club</p>
-            <h2 className="font-display text-display-lg text-white leading-none tracking-tighter uppercase">
-              Finanzas
-            </h2>
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <p className="label-caps text-[var(--color-primary-fixed)] mb-3 tracking-[0.3em]">Resumen financiero</p>
+              <h2 className="font-display text-display-lg text-white leading-none tracking-tighter uppercase">
+                Finanzas
+              </h2>
+            </div>
+            <div className="flex gap-3">
+              <Button variant="outline" size="sm" onClick={() => exportarFinanzasExcel(movimientos, transacciones)}>
+                <span className="material-symbols-outlined text-[16px]">download</span>
+                Exportar a Excel
+              </Button>
+              <Button size="sm" onClick={() => { setErrorMovimiento(null); setMostrarForm((v) => !v) }}>
+                <span className="material-symbols-outlined text-[16px]">add</span>
+                Registrar movimiento
+              </Button>
+            </div>
           </div>
         </Reveal>
 
-        {/* ── KPIs ── */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {kpis.map((k, i) => (
-            <Reveal key={k.label} delay={0.05 * i}>
-              <Card className="h-full">
-                <div className="flex justify-between items-start mb-6">
-                  <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/70">{k.label}</span>
-                  <span className={`material-symbols-outlined p-2 rounded-xl text-[20px] ${
-                    k.tone === 'success' ? 'text-[var(--color-success-emerald)] bg-[rgba(16,185,129,0.1)]'
-                    : k.tone === 'danger' ? 'text-[var(--color-danger-crimson)] bg-[rgba(239,68,68,0.1)]'
-                    : 'text-[var(--color-primary-fixed)] bg-[rgba(230,255,0,0.1)]'
-                  }`}>{k.icon}</span>
+        {/* ── Formulario: registrar movimiento manual ── */}
+        {mostrarForm && (
+          <Reveal>
+            <Card>
+              <div className="flex items-center justify-between mb-5">
+                <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
+                  Registrar movimiento
+                </h3>
+                <button
+                  onClick={() => setMostrarForm(false)}
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <div className="space-y-4">
+                <div className="flex gap-3">
+                  {(['egreso', 'ingreso'] as const).map((tipo) => (
+                    <button
+                      key={tipo}
+                      onClick={() => { setFormTipo(tipo); setFormCategoriaId('') }}
+                      className={`flex-1 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wide transition-colors ${
+                        formTipo === tipo
+                          ? tipo === 'ingreso'
+                            ? 'bg-[var(--color-success-emerald)] text-black'
+                            : 'bg-[var(--color-danger-crimson)] text-white'
+                          : 'bg-white/5 text-[var(--color-on-surface-variant)]/60 border border-white/10'
+                      }`}
+                    >
+                      {tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                    </button>
+                  ))}
                 </div>
-                <p className="font-display text-2xl font-black text-white tracking-tighter leading-none">{k.value}</p>
-                {k.delta && (
-                  <p className={`text-[11px] font-bold mt-3 ${k.tone === 'success' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'}`}>
-                    {k.delta} <span className="text-[var(--color-on-surface-variant)]/40 font-normal uppercase">vs. mes anterior</span>
-                  </p>
+
+                <Input
+                  label="Descripción"
+                  value={formDescripcion}
+                  onChange={(e) => setFormDescripcion(e.target.value)}
+                  placeholder="Ej. Arriendo piscina, compra de material..."
+                  maxLength={200}
+                />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    label="Monto (COP)"
+                    inputMode="numeric"
+                    value={formMonto}
+                    onChange={(e) => setFormMonto(e.target.value)}
+                    placeholder="Ej. 150000"
+                  />
+                  <Input
+                    label="Fecha"
+                    type="date"
+                    value={formFecha}
+                    onChange={(e) => setFormFecha(e.target.value)}
+                    className="[color-scheme:dark]"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <label className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">Categoría</label>
+                  <select
+                    value={formCategoriaId}
+                    onChange={(e) => setFormCategoriaId(e.target.value)}
+                    className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-4 text-sm text-white focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                  >
+                    <option value="" disabled>Elige una categoría…</option>
+                    {categoriasDelTipo.map((c) => (
+                      <option key={c.id} value={c.id}>{c.nombre}</option>
+                    ))}
+                    <option value={NUEVA_CATEGORIA}>+ Nueva categoría…</option>
+                  </select>
+                </div>
+
+                {formCategoriaId === NUEVA_CATEGORIA && (
+                  <Input
+                    label={`Nombre de la nueva categoría de ${formTipo}`}
+                    value={formNuevaCategoria}
+                    onChange={(e) => setFormNuevaCategoria(e.target.value)}
+                    placeholder="Ej. Mantenimiento"
+                    maxLength={60}
+                  />
                 )}
-                {k.sub && <p className="text-[10px] text-[var(--color-on-surface-variant)]/40 uppercase mt-3">{k.sub}</p>}
+
+                {errorMovimiento && (
+                  <p className="text-xs text-[var(--color-danger-crimson)]">{errorMovimiento}</p>
+                )}
+
+                <Button fullWidth loading={guardandoMovimiento} onClick={registrarMovimiento}>
+                  Guardar movimiento
+                </Button>
+              </div>
+            </Card>
+          </Reveal>
+        )}
+
+        {/* ── KPIs ── */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[
+            { label: 'Ingresos', value: COP.format(ingresosTotal), tone: 'success', icon: 'trending_up' },
+            { label: 'Egresos', value: COP.format(egresosTotal), tone: 'danger', icon: 'trending_down' },
+            { label: 'Balance', value: COP.format(ingresosTotal - egresosTotal), tone: 'primary', icon: 'account_balance' },
+            { label: 'Pendientes', value: String(pendientes.length), tone: 'white', icon: 'pending' },
+          ].map((s, i) => (
+            <Reveal key={s.label} delay={0.05 * i}>
+              <Card>
+                <span className={`material-symbols-outlined text-[20px] mb-3 ${
+                  s.tone === 'success' ? 'text-[var(--color-success-emerald)]'
+                  : s.tone === 'danger' ? 'text-[var(--color-danger-crimson)]'
+                  : s.tone === 'primary' ? 'text-[var(--color-primary-fixed)]'
+                  : 'text-white/40'
+                }`}>{s.icon}</span>
+                <p className={`font-display text-xl font-black leading-none ${
+                  s.tone === 'success' ? 'text-[var(--color-success-emerald)]'
+                  : s.tone === 'danger' ? 'text-[var(--color-danger-crimson)]'
+                  : s.tone === 'primary' ? 'text-[var(--color-primary-fixed)]'
+                  : 'text-white'
+                }`}>{s.value}</p>
+                <p className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 mt-2">{s.label}</p>
               </Card>
             </Reveal>
           ))}
         </div>
 
-        {/* ── Flujo + Aprobaciones ── */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Flujo ingresos vs egresos */}
-          <div className="lg:col-span-7">
-            <Reveal delay={0.15}>
-              <Card padding="none" className="overflow-hidden h-full">
-                <div className="p-6 md:p-8 border-b border-white/5 flex items-center justify-between bg-white/[0.01]">
-                  <h3 className="label-caps text-xs text-white">Ingresos vs egresos</h3>
-                  <div className="flex items-center gap-4">
-                    <span className="flex items-center gap-2 label-caps text-[9px] text-[var(--color-on-surface-variant)]/60">
-                      <span className="w-2.5 h-2.5 rounded-full bg-[var(--color-primary-fixed)]" /> Ingresos
-                    </span>
-                    <span className="flex items-center gap-2 label-caps text-[9px] text-[var(--color-on-surface-variant)]/60">
-                      <span className="w-2.5 h-2.5 rounded-full bg-white/25" /> Egresos
-                    </span>
-                  </div>
-                </div>
-                <div className="p-6 md:p-10 min-h-[300px] flex items-end justify-between gap-3 md:gap-5">
-                  {FLUJO.map((f, i) => (
-                    <div key={f.mes} className="flex-1 flex flex-col items-center gap-3">
-                      <div className="w-full flex items-end justify-center gap-1.5 h-[220px]">
-                        <motion.div
-                          initial={{ height: 0 }}
-                          animate={{ height: `${(f.ing / maxFlujo) * 100}%` }}
-                          transition={{ duration: 0.7, delay: 0.05 * i, ease: EASE }}
-                          className="w-1/2 max-w-[26px] rounded-t-lg bg-[var(--color-primary-fixed)] shadow-[0_0_12px_rgba(230,255,0,0.25)]"
-                        />
-                        <motion.div
-                          initial={{ height: 0 }}
-                          animate={{ height: `${(f.egr / maxFlujo) * 100}%` }}
-                          transition={{ duration: 0.7, delay: 0.08 * i, ease: EASE }}
-                          className="w-1/2 max-w-[26px] rounded-t-lg bg-white/20"
-                        />
-                      </div>
-                      <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/40">{f.mes}</span>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            </Reveal>
-          </div>
-
-          {/* Cola de aprobaciones */}
-          <div className="lg:col-span-5">
-            <Reveal delay={0.2}>
-              <Card padding="none" className="overflow-hidden h-full flex flex-col">
-                <div className="p-6 md:p-8 border-b border-white/5 flex justify-between items-center bg-white/[0.01]">
-                  <h3 className="label-caps text-xs text-white">Transacciones por aprobar</h3>
-                  <span className={`text-[10px] font-black px-3 py-1 rounded-full uppercase ${
-                    pendientes.length > 0
-                      ? 'bg-[var(--color-danger-crimson)] text-white shadow-[0_0_20px_rgba(239,68,68,0.3)]'
-                      : 'bg-[rgba(16,185,129,0.15)] text-[var(--color-success-emerald)]'
-                  }`}>
-                    {pendientes.length > 0 ? `${pendientes.length} en cola` : 'Al día'}
-                  </span>
-                </div>
-                <div className="flex-1 p-5 space-y-4 overflow-y-auto max-h-[360px]">
-                  {pendientes.map((t) => (
-                    <div key={t.id} className="p-5 bg-white/[0.02] border border-white/5 rounded-2xl">
-                      <div className="flex items-center gap-3 mb-4">
-                        <span className="w-10 h-10 rounded-full bg-white/10 border border-white/10 flex items-center justify-center text-[11px] font-black text-white shrink-0">
-                          {ini(t.nombre)}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-sm font-black text-white truncate">{t.nombre}</p>
-                          <p className="text-[10px] text-[var(--color-on-surface-variant)]/50 uppercase tracking-wide truncate">{t.programa}</p>
-                        </div>
-                        <span className="font-display font-black text-[var(--color-primary-fixed)] shrink-0">{COP.format(t.monto)}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">{t.metodo} · {t.fecha}</span>
-                        {/* 44px y separados: son acciones de dinero, un
-                            mis-tap aprueba lo que se quería rechazar. */}
-                        <div className="flex gap-3">
-                          <button
-                            onClick={() => resolver(t.id)}
-                            aria-label={`Rechazar transacción de ${t.nombre}`}
-                            className="w-11 h-11 flex items-center justify-center text-[var(--color-on-surface-variant)]/50 hover:text-[var(--color-danger-crimson)] hover:bg-[rgba(239,68,68,0.1)] rounded-xl transition-colors duration-200 active:scale-[0.94]"
-                          >
-                            <span className="material-symbols-outlined text-[20px]">close</span>
-                          </button>
-                          <button
-                            onClick={() => resolver(t.id)}
-                            aria-label={`Aprobar transacción de ${t.nombre}`}
-                            className="w-11 h-11 flex items-center justify-center text-[var(--color-primary-fixed)] bg-[rgba(230,255,0,0.05)] border border-[rgba(230,255,0,0.2)] hover:bg-[var(--color-primary-fixed)] hover:text-black rounded-xl transition-colors duration-200 active:scale-[0.94]"
-                          >
-                            <span className="material-symbols-outlined text-[20px]">check</span>
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                  {pendientes.length === 0 && (
-                    <div className="text-center py-12">
-                      <span className="material-symbols-outlined text-[var(--color-success-emerald)] text-4xl mb-3 block">task_alt</span>
-                      <p className="text-sm text-[var(--color-on-surface-variant)]/60">No hay transacciones pendientes.</p>
-                    </div>
-                  )}
-                </div>
-              </Card>
-            </Reveal>
-          </div>
+        {/* ── Análisis ── */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <Reveal delay={0.1}>
+            <BarraIngresosEgresos movimientos={movimientos} />
+          </Reveal>
+          <Reveal delay={0.14}>
+            <TortaEgresosPorCategoria movimientos={movimientos} />
+          </Reveal>
         </div>
 
-        {/* ── Historial ── */}
-        <Reveal delay={0.24}>
+        {/* ── Reporte financiero con IA ── */}
+        <Reveal delay={0.18}>
+          <Card>
+            <div className="flex items-center justify-between mb-5 gap-4">
+              <div>
+                <p className="label-caps text-[10px] text-[var(--color-primary-fixed)] tracking-[0.3em] mb-1">Análisis con IA</p>
+                <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
+                  Reporte financiero
+                </h3>
+              </div>
+              {historialIA.length > 0 && (
+                <div className="flex items-center gap-4 shrink-0">
+                  <button
+                    onClick={() => exportarReporteIA(historialIA)}
+                    className="label-caps text-[10px] text-[var(--color-primary-fixed)] hover:opacity-80 transition-opacity inline-flex items-center gap-1"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">print</span>
+                    Exportar
+                  </button>
+                  <button
+                    onClick={reiniciarIA}
+                    className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/60 hover:text-white transition-colors"
+                  >
+                    Nuevo reporte
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {historialIA.length === 0 ? (
+              <div className="space-y-4">
+                <p className="text-sm text-[var(--color-on-surface-variant)]/70">
+                  Sube el Excel que exportas arriba y Gemini analizará ingresos, egresos y transacciones para
+                  señalar patrones que no son obvios a simple vista y darte recomendaciones para mejorar la
+                  salud financiera del negocio.
+                </p>
+                <label className={`flex flex-col items-center justify-center gap-2 border-2 border-dashed border-white/10 rounded-2xl py-8 transition-colors ${cargandoIA ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:border-[rgba(230,255,0,0.4)]'}`}>
+                  <span className="material-symbols-outlined text-[28px] text-[var(--color-on-surface-variant)]/50">upload_file</span>
+                  <span className="text-xs text-[var(--color-on-surface-variant)]/60">
+                    {cargandoIA ? 'Analizando…' : 'Elige el .xlsx exportado de Finanzas'}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".xlsx"
+                    className="hidden"
+                    disabled={cargandoIA}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      if (file) subirExcelYAnalizar(file)
+                      e.target.value = ''
+                    }}
+                  />
+                </label>
+                {cargandoIA && <div className="flex justify-center py-2"><Spinner /></div>}
+                {errorIA && <p className="text-xs text-[var(--color-danger-crimson)]">{errorIA}</p>}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="space-y-4 max-h-[520px] overflow-y-auto pr-1">
+                  {historialIA.map((h, i) => (
+                    <div key={i} className={h.rol === 'user' ? 'flex justify-end' : ''}>
+                      <div className={h.rol === 'user'
+                        ? 'max-w-[85%] bg-[rgba(230,255,0,0.1)] border border-[rgba(230,255,0,0.2)] rounded-2xl px-4 py-3 text-sm text-white whitespace-pre-wrap'
+                        : 'bg-white/[0.03] border border-white/10 rounded-2xl px-4 py-4 text-sm text-[var(--color-on-surface)] whitespace-pre-wrap leading-relaxed'
+                      }>
+                        {h.texto}
+                      </div>
+                    </div>
+                  ))}
+                  {cargandoIA && <div className="flex justify-start py-2"><Spinner /></div>}
+                </div>
+
+                {errorIA && <p className="text-xs text-[var(--color-danger-crimson)]">{errorIA}</p>}
+
+                <div className="flex gap-3 pt-4 border-t border-white/10">
+                  <input
+                    value={preguntaIA}
+                    onChange={(e) => setPreguntaIA(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') preguntarIA() }}
+                    placeholder="Pregúntale algo puntual al reporte…"
+                    disabled={cargandoIA}
+                    className="flex-1 bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                  />
+                  <Button size="sm" loading={cargandoIA} disabled={!preguntaIA.trim()} onClick={preguntarIA}>
+                    Preguntar
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+        </Reveal>
+
+        {/* ── Transacciones pendientes ── */}
+        <Reveal delay={0.16}>
+          <Card padding="none" className="overflow-hidden">
+            <div className="p-6 md:p-8 border-b border-white/10 bg-white/[0.02] flex items-center justify-between">
+              <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
+                Pagos pendientes de aprobar
+              </h3>
+              {pendientes.length > 0 && (
+                <Badge variant="danger">{pendientes.length}</Badge>
+              )}
+            </div>
+
+            {cargando ? (
+              <div className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/40">Cargando…</div>
+            ) : pendientes.length === 0 ? (
+              <div className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
+                No hay pagos pendientes de revisión.
+              </div>
+            ) : (
+              <div className="divide-y divide-white/5">
+                {pendientes.map((t) => (
+                  <div key={t.id} className="p-6 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <p className="font-display font-black text-white truncate">{t.nombre_usuario ?? t.usuarioId}</p>
+                        <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50 mt-1 truncate">
+                          {t.nombre_plan ?? t.planId} · {new Date(t.fecha_solicitud).toLocaleDateString('es-CO')}
+                        </p>
+                        {/* Resumen del plan que armó el alumno en el wizard */}
+                        {t.seleccion && (
+                          <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-1">
+                            Solicitud: {resumenPlan(t.seleccion).subtitulo}
+                            {t.monto_disponible === false && ' · Tarifa por confirmar'}
+                          </p>
+                        )}
+                        {t.comprobante_url && (
+                          <button
+                            onClick={async () => {
+                              setComprobanteModal(t.comprobante_url!)
+                              setImgError(false)
+                              setImgLoading(true)
+                              setComprobanteProxyUrl(null)
+                              try {
+                                const { getAuth } = await import('firebase/auth')
+                                const idToken = await getAuth().currentUser?.getIdToken()
+                                if (!idToken) throw new Error('sin token')
+                                const res = await fetch(
+                                  `/api/comprobante?url=${encodeURIComponent(t.comprobante_url!)}`,
+                                  { headers: { Authorization: `Bearer ${idToken}` } },
+                                )
+                                if (!res.ok) throw new Error(`${res.status}`)
+                                const blob = await res.blob()
+                                setComprobanteProxyUrl(URL.createObjectURL(blob))
+                              } catch {
+                                setImgError(true)
+                              } finally {
+                                setImgLoading(false)
+                              }
+                            }}
+                            className="label-caps text-[10px] text-[var(--color-primary-fixed)] mt-1 inline-flex items-center gap-1 hover:underline"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">receipt</span>
+                            Ver comprobante
+                          </button>
+                        )}
+                      </div>
+                      <p className="font-display text-xl font-black text-[var(--color-primary-fixed)] shrink-0">
+                        {t.monto > 0 ? COP.format(t.monto) : 'Por confirmar'}
+                      </p>
+                    </div>
+
+                    <div className="space-y-3">
+                      {/* Ajuste opcional del monto (descuento acordado o
+                          "tarifa por confirmar"). Vacío → cobra el precio congelado. */}
+                      <div>
+                        <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 block mb-1.5">
+                          {t.monto > 0
+                            ? `Ajustar monto (opcional) · precio del alumno: ${fmtCOP(t.monto)}`
+                            : 'Definir monto (obligatorio · el alumno pidió tarifa por confirmar)'}
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={montoOverride[t.id] ?? ''}
+                          onChange={(e) => setMontoOverride((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                          placeholder={t.monto > 0 ? `Dejar vacío para cobrar ${fmtCOP(t.monto)}` : 'Ej: 120000'}
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                        />
+                      </div>
+                      
+                      {/* Ajuste opcional de duración */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">
+                            Ajustar duración en días (opcional · estándar: 30 días)
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const dias = diasHastaFinDeMesColombia()
+                              setDiasOverride((prev) => ({ ...prev, [t.id]: String(dias) }))
+                            }}
+                            className="label-caps text-[9px] font-bold text-[var(--color-primary-fixed)] hover:underline flex items-center gap-1 cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">calendar_today</span>
+                            Fin de mes ({diasHastaFinDeMesColombia()} días)
+                          </button>
+                        </div>
+                        <input
+                          type="number"
+                          min={1}
+                          value={diasOverride[t.id] ?? ''}
+                          onChange={(e) => setDiasOverride((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                          placeholder="Ej: 15 (dejar vacío para duración estándar)"
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                        />
+                        {/* Preview en tiempo real del vencimiento */}
+                        <p className="text-[10px] text-white/50 mt-1.5 flex items-center gap-1">
+                          <span className="material-symbols-outlined text-[12px] text-[var(--color-primary-fixed)]">event_available</span>
+                          Vencerá el:{' '}
+                          <span className="text-white font-medium">
+                            {(() => {
+                              const d = parseInt(diasOverride[t.id] ?? '', 10)
+                              const duracion = !isNaN(d) && d > 0 ? d : 30
+                              const f = new Date(Date.now() + duracion * 86_400_000)
+                              return f.toLocaleDateString('es-CO', { year: 'numeric', month: 'long', day: '2-digit' })
+                            })()}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {mostrarRechazo === t.id ? (
+                      <div className="space-y-3">
+                        <input
+                          value={motivoRechazo[t.id] ?? ''}
+                          onChange={(e) => setMotivoRechazo((prev) => ({ ...prev, [t.id]: e.target.value }))}
+                          placeholder="Motivo del rechazo..."
+                          className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder:text-white/20 focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                        />
+                        <div className="flex gap-3">
+                          <Button size="sm" variant="danger" loading={procesando === t.id} onClick={() => rechazar(t)}>
+                            Confirmar rechazo
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setMostrarRechazo(null)}>
+                            Cancelar
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex gap-3">
+                        <Button size="sm" loading={procesando === t.id} onClick={() => aprobar(t)}>
+                          Aprobar
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setMostrarRechazo(t.id)}>
+                          Rechazar
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </Reveal>
+
+        {/* ── Historial de movimientos ── */}
+        <Reveal delay={0.22}>
           <Card padding="none" className="overflow-hidden">
             <div className="p-6 md:p-8 border-b border-white/10 bg-white/[0.02]">
               <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
                 Historial de movimientos
               </h3>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[680px]">
-                <thead className="bg-white/5">
-                  <tr>
-                    {['Concepto', 'Programa', 'Método', 'Fecha', 'Monto', 'Estado'].map((h) => (
-                      <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' ? 'text-right' : ''}`}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {HISTORIAL.map((m) => (
-                    <tr key={m.id} className="hover:bg-white/[0.03] transition-colors duration-200">
-                      <td className="px-6 py-4">
-                        <div className="flex items-center gap-3">
-                          <span className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                            m.tipo === 'ingreso' ? 'bg-[rgba(16,185,129,0.1)]' : 'bg-[rgba(239,68,68,0.1)]'
-                          }`}>
-                            <span className={`material-symbols-outlined text-[18px] ${
-                              m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
-                            }`}>{m.tipo === 'ingreso' ? 'south_west' : 'north_east'}</span>
-                          </span>
-                          <span className="text-sm text-white">{m.nombre}</span>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60">{m.programa}</td>
-                      <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60">{m.metodo}</td>
-                      <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60 whitespace-nowrap">{m.fecha}</td>
-                      <td className={`px-6 py-4 text-right font-display font-black whitespace-nowrap ${
-                        m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
-                      }`}>
-                        {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
-                      </td>
-                      <td className="px-6 py-4"><Badge variant="default">{m.estado}</Badge></td>
+            {movimientos.length === 0 ? (
+              <div className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
+                Sin movimientos registrados.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left min-w-[650px]">
+                  <thead className="bg-white/5">
+                    <tr>
+                      {['Fecha', 'Descripción', 'Categoría', 'Tipo', 'Monto', 'Acciones'].map((h) => (
+                        <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Monto' || h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
+                      ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {movimientos.map((m) => (
+                      <tr key={m.id} className="hover:bg-white/[0.03] transition-colors duration-200">
+                        <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60 whitespace-nowrap">
+                          {new Date(m.fecha).toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
+                        </td>
+                        <td className="px-6 py-4 text-sm text-[var(--color-on-surface)] max-w-[200px] truncate">{m.descripcion}</td>
+                        <td className="px-6 py-4">
+                          <Badge variant="default">{m.categoriaNombre}</Badge>
+                        </td>
+                        <td className="px-6 py-4">
+                          <Badge variant={m.tipo === 'ingreso' ? 'success' : 'danger'}>
+                            {m.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                          </Badge>
+                        </td>
+                        <td className={`px-6 py-4 font-display font-black text-right whitespace-nowrap ${
+                          m.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                        }`}>
+                          {m.tipo === 'ingreso' ? '+' : '−'}{COP.format(m.monto)}
+                        </td>
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicion(m)}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-primary-fixed)] hover:bg-white/10 transition-colors"
+                              title="Editar movimiento"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => confirmarEliminacion(m)}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                              title="Eliminar movimiento"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">delete</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
         </Reveal>
+
+        {/* ── Transacciones aprobadas / rechazadas ── */}
+        {historial.length > 0 && (
+          <Reveal delay={0.28}>
+            <Card padding="none" className="overflow-hidden">
+              <div className="p-6 md:p-8 border-b border-white/10 bg-white/[0.02]">
+                <h3 className="font-display text-headline-md font-extrabold text-white uppercase tracking-tight">
+                  Transacciones procesadas
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left min-w-[650px]">
+                  <thead className="bg-white/5">
+                    <tr>
+                      {['Usuario', 'Plan', 'Fecha', 'Monto', 'Estado', 'Acciones'].map((h) => (
+                        <th key={h} className={`px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 ${h === 'Acciones' ? 'text-right' : ''}`}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {historial.map((t) => (
+                      <tr key={t.id} className="hover:bg-white/[0.03] transition-colors duration-200">
+                        <td className="px-6 py-4 text-sm text-white">{t.nombre_usuario ?? t.usuarioId}</td>
+                        <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/70">{t.nombre_plan ?? t.planId}</td>
+                        <td className="px-6 py-4 text-xs text-[var(--color-on-surface-variant)]/60 whitespace-nowrap">
+                          {new Date(t.fecha_solicitud).toLocaleDateString('es-CO')}
+                        </td>
+                        <td className="px-6 py-4 font-display font-black text-white text-sm">{COP.format(t.monto)}</td>
+                        <td className="px-6 py-4">
+                          <Badge variant={t.estado === 'aprobada' ? 'success' : 'danger'}>
+                            {t.estado === 'aprobada' ? 'Aprobada' : 'Rechazada'}
+                          </Badge>
+                        </td>
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setTransaccionAEliminar(t)}
+                            className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-[var(--color-danger-crimson)] hover:bg-white/10 transition-colors"
+                            title="Eliminar transacción del historial"
+                          >
+                            <span className="material-symbols-outlined text-[17px]">delete</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </Reveal>
+        )}
       </div>
+
+      {/* ── Modal comprobante ── */}
+      {comprobanteModal && (() => {
+        const isPdf = comprobanteModal.toLowerCase().includes('.pdf') || comprobanteModal.toLowerCase().includes('%2fpdf')
+        const displayUrl = comprobanteProxyUrl || comprobanteModal
+        return (
+          <div
+            onClick={() => {
+              if (comprobanteProxyUrl) URL.revokeObjectURL(comprobanteProxyUrl)
+              setComprobanteModal(null)
+              setComprobanteProxyUrl(null)
+            }}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              className="relative w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10 bg-white/[0.02] shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className={`material-symbols-outlined text-[20px] ${isPdf ? 'text-[var(--color-danger-crimson)]' : 'text-[var(--color-primary-fixed)]'}`}>
+                    {isPdf ? 'picture_as_pdf' : 'receipt_long'}
+                  </span>
+                  <span className="label-caps text-xs text-white font-bold">
+                    {isPdf ? 'Comprobante PDF' : 'Comprobante de pago'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={displayUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
+                    title="Abrir en nueva pestaña"
+                  >
+                    <span className="material-symbols-outlined text-[15px]">open_in_new</span>
+                    <span>Abrir</span>
+                  </a>
+                  {isPdf && (
+                    <a
+                      href={displayUrl}
+                      download="comprobante.pdf"
+                      className="h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
+                      title="Descargar PDF"
+                    >
+                      <span className="material-symbols-outlined text-[15px]">download</span>
+                      <span>Descargar</span>
+                    </a>
+                  )}
+                  <button
+                    onClick={() => {
+                      if (comprobanteProxyUrl) URL.revokeObjectURL(comprobanteProxyUrl)
+                      setComprobanteModal(null)
+                      setComprobanteProxyUrl(null)
+                    }}
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors ml-1"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">close</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 flex items-center justify-center p-4 min-h-[420px] bg-black/30 overflow-auto">
+                {imgLoading ? (
+                  <div className="flex flex-col items-center justify-center py-16 gap-3">
+                    <span className="w-8 h-8 border-2 border-white/20 border-t-[var(--color-primary-fixed)] rounded-full animate-spin" />
+                    <p className="text-xs text-[var(--color-on-surface-variant)]/60">Cargando comprobante seguro…</p>
+                  </div>
+                ) : imgError ? (
+                  <div className="text-center space-y-4 py-8 max-w-sm">
+                    <span className="material-symbols-outlined text-[48px] text-[var(--color-danger-crimson)]">broken_image</span>
+                    <p className="text-sm text-white font-semibold">No se pudo cargar la vista previa directa.</p>
+                    <p className="text-xs text-[var(--color-on-surface-variant)]/60">Puedes abrir el archivo directamente en una pestaña nueva o descargarlo.</p>
+                    <div className="flex justify-center gap-2 pt-2">
+                      <a
+                        href={comprobanteModal}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--color-primary-fixed)] text-black font-bold text-xs hover:opacity-90 transition-opacity"
+                      >
+                        <span className="material-symbols-outlined text-[16px]">open_in_new</span>
+                        Abrir comprobante
+                      </a>
+                    </div>
+                  </div>
+                ) : isPdf ? (
+                  <div className="w-full h-full flex flex-col">
+                    <object
+                      data={displayUrl}
+                      type="application/pdf"
+                      className="w-full h-[72vh] rounded-xl border border-white/10 shadow-lg"
+                    >
+                      <div className="flex flex-col items-center justify-center h-full p-8 text-center space-y-4 bg-white/[0.02] rounded-xl border border-white/5">
+                        <span className="material-symbols-outlined text-[48px] text-[var(--color-primary-fixed)]">picture_as_pdf</span>
+                        <p className="text-sm text-white font-medium">Este navegador o dispositivo no soporta previsualización de PDF incrustada.</p>
+                        <div className="flex gap-3">
+                          <a
+                            href={displayUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--color-primary-fixed)] text-black font-bold text-xs hover:opacity-90 transition-opacity"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">open_in_new</span>
+                            Abrir PDF en pestaña nueva
+                          </a>
+                          <a
+                            href={displayUrl}
+                            download="comprobante.pdf"
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 text-white font-bold text-xs hover:bg-white/20 transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">download</span>
+                            Descargar
+                          </a>
+                        </div>
+                      </div>
+                    </object>
+                  </div>
+                ) : comprobanteProxyUrl ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img
+                    src={comprobanteProxyUrl}
+                    alt="Comprobante de pago"
+                    className="max-w-full max-h-[75vh] rounded-lg object-contain select-none shadow-lg"
+                    onError={() => setImgError(true)}
+                    draggable={false}
+                  />
+                ) : null}
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {/* ── Modal editar movimiento ── */}
+      {movimientoAEditar && (
+        <div
+          onClick={() => { if (!guardandoEdicion) setMovimientoAEditar(null) }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+        >
+          <div
+            className="relative w-full max-w-lg rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5 my-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2.5">
+                <span className="material-symbols-outlined text-[22px] text-[var(--color-primary-fixed)]">edit_note</span>
+                <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                  Editar movimiento
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={guardandoEdicion}
+                onClick={() => setMovimientoAEditar(null)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--color-on-surface-variant)] hover:text-white hover:bg-white/10 transition-colors disabled:opacity-40"
+              >
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+
+            {movimientoAEditar.origen === 'transaccion_aprobada' && (
+              <div className="bg-[rgba(230,255,0,0.06)] border border-[rgba(230,255,0,0.2)] rounded-xl p-3 text-xs text-white/80 flex items-start gap-2">
+                <span className="material-symbols-outlined text-[16px] text-[var(--color-primary-fixed)] shrink-0 mt-0.5">info</span>
+                <span>Este movimiento fue registrado automáticamente por una transacción de suscripción aprobada.</span>
+              </div>
+            )}
+
+            <div className="space-y-4">
+              <div className="flex gap-3">
+                {(['egreso', 'ingreso'] as const).map((tipo) => (
+                  <button
+                    key={tipo}
+                    type="button"
+                    onClick={() => { setEditTipo(tipo); setEditCategoriaId('') }}
+                    className={`flex-1 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wide transition-colors ${
+                      editTipo === tipo
+                        ? tipo === 'ingreso'
+                          ? 'bg-[var(--color-success-emerald)] text-black'
+                          : 'bg-[var(--color-danger-crimson)] text-white'
+                        : 'bg-white/5 text-[var(--color-on-surface-variant)]/60 border border-white/10'
+                    }`}
+                  >
+                    {tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                  </button>
+                ))}
+              </div>
+
+              <Input
+                label="Descripción"
+                value={editDescripcion}
+                onChange={(e) => setEditDescripcion(e.target.value)}
+                placeholder="Ej. Arriendo piscina, compra de material..."
+                maxLength={200}
+              />
+
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  label="Monto (COP)"
+                  inputMode="numeric"
+                  value={editMonto}
+                  onChange={(e) => setEditMonto(e.target.value)}
+                  placeholder="Ej. 150000"
+                />
+                <Input
+                  label="Fecha"
+                  type="date"
+                  value={editFecha}
+                  onChange={(e) => setEditFecha(e.target.value)}
+                  className="[color-scheme:dark]"
+                />
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">Categoría</label>
+                <select
+                  value={editCategoriaId}
+                  onChange={(e) => setEditCategoriaId(e.target.value)}
+                  className="w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-4 text-sm text-white focus:border-[rgba(230,255,0,0.5)] focus:outline-none"
+                >
+                  <option value="" disabled>Elige una categoría…</option>
+                  {categoriasDelTipoEdit.map((c) => (
+                    <option key={c.id} value={c.id}>{c.nombre}</option>
+                  ))}
+                  <option value={NUEVA_CATEGORIA}>+ Nueva categoría…</option>
+                </select>
+              </div>
+
+              {editCategoriaId === NUEVA_CATEGORIA && (
+                <Input
+                  label={`Nombre de la nueva categoría de ${editTipo}`}
+                  value={editNuevaCategoria}
+                  onChange={(e) => setEditNuevaCategoria(e.target.value)}
+                  placeholder="Ej. Mantenimiento"
+                  maxLength={60}
+                />
+              )}
+
+              {errorEdicion && (
+                <p className="text-xs text-[var(--color-danger-crimson)]">{errorEdicion}</p>
+              )}
+
+              <div className="flex gap-3 pt-2">
+                <Button fullWidth loading={guardandoEdicion} onClick={guardarEdicion}>
+                  Guardar cambios
+                </Button>
+                <Button variant="ghost" disabled={guardandoEdicion} onClick={() => setMovimientoAEditar(null)}>
+                  Cancelar
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal confirmar eliminación movimiento ── */}
+      {movimientoAEliminar && (
+        <div
+          onClick={() => { if (!eliminandoMovimiento) setMovimientoAEliminar(null) }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            className="relative w-full max-w-md rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 text-[var(--color-danger-crimson)]">
+              <span className="material-symbols-outlined text-[28px]">warning</span>
+              <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                ¿Eliminar movimiento?
+              </h3>
+            </div>
+
+            <p className="text-sm text-[var(--color-on-surface-variant)] leading-relaxed">
+              ¿Estás seguro de que deseas eliminar este registro? Esta acción afectará el balance y no se puede deshacer.
+            </p>
+
+            <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Descripción:</span>
+                <span className="text-white font-medium truncate max-w-[200px]">{movimientoAEliminar.descripcion}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Tipo:</span>
+                <Badge variant={movimientoAEliminar.tipo === 'ingreso' ? 'success' : 'danger'}>
+                  {movimientoAEliminar.tipo === 'ingreso' ? 'Ingreso' : 'Egreso'}
+                </Badge>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Monto:</span>
+                <span className={`font-display font-black ${
+                  movimientoAEliminar.tipo === 'ingreso' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
+                }`}>
+                  {movimientoAEliminar.tipo === 'ingreso' ? '+' : '−'}{COP.format(movimientoAEliminar.monto)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Fecha:</span>
+                <span className="text-white/80">{new Date(movimientoAEliminar.fecha).toLocaleDateString('es-CO')}</span>
+              </div>
+              {movimientoAEliminar.categoriaNombre && (
+                <div className="flex justify-between">
+                  <span className="text-[var(--color-on-surface-variant)]/60">Categoría:</span>
+                  <span className="text-white/80">{movimientoAEliminar.categoriaNombre}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-3 pt-2">
+              <Button
+                variant="danger"
+                fullWidth
+                loading={eliminandoMovimiento}
+                onClick={ejecutarEliminacion}
+              >
+                Eliminar definitivamente
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={eliminandoMovimiento}
+                onClick={() => setMovimientoAEliminar(null)}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal confirmar eliminación transacción ── */}
+      {transaccionAEliminar && (
+        <div
+          onClick={() => { if (!eliminandoTransaccion) setTransaccionAEliminar(null) }}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            className="relative w-full max-w-md rounded-2xl overflow-hidden bg-[#111] border border-white/10 shadow-2xl p-6 md:p-8 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 text-[var(--color-danger-crimson)]">
+              <span className="material-symbols-outlined text-[28px]">delete_forever</span>
+              <h3 className="font-display text-lg font-bold text-white uppercase tracking-tight">
+                ¿Eliminar transacción?
+              </h3>
+            </div>
+
+            <p className="text-sm text-[var(--color-on-surface-variant)] leading-relaxed">
+              ¿Deseas eliminar este registro de transacción de la base de datos?
+              {transaccionAEliminar.estado === 'aprobada' && (
+                <span className="block mt-2 text-xs text-[var(--color-primary-fixed)]">
+                  Nota: Eliminar este registro no elimina el movimiento contable ni cancela la suscripción del alumno.
+                </span>
+              )}
+            </p>
+
+            <div className="bg-white/[0.03] border border-white/10 rounded-xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Usuario:</span>
+                <span className="text-white font-medium">{transaccionAEliminar.nombre_usuario ?? transaccionAEliminar.usuarioId}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Plan:</span>
+                <span className="text-white/80">{transaccionAEliminar.nombre_plan ?? transaccionAEliminar.planId}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Monto:</span>
+                <span className="font-display font-black text-white">{COP.format(transaccionAEliminar.monto)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--color-on-surface-variant)]/60">Estado:</span>
+                <Badge variant={transaccionAEliminar.estado === 'aprobada' ? 'success' : 'danger'}>
+                  {transaccionAEliminar.estado === 'aprobada' ? 'Aprobada' : 'Rechazada'}
+                </Badge>
+              </div>
+            </div>
+
+            <div className="flex gap-3 pt-2">
+              <Button
+                variant="danger"
+                fullWidth
+                loading={eliminandoTransaccion}
+                onClick={ejecutarEliminacionTransaccion}
+              >
+                Eliminar registro
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={eliminandoTransaccion}
+                onClick={() => setTransaccionAEliminar(null)}
+              >
+                Cancelar
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </GuardedShell>
   )
 }

@@ -33,7 +33,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   const variants: Record<ButtonVariant, string> = {
     primary: 'bg-[var(--color-primary-fixed)] text-[var(--color-on-primary)] hover:shadow-[0_0_35px_rgba(230,255,0,0.5)]',
     outline: 'bg-transparent text-[var(--color-primary-fixed)] border-2 border-[var(--color-primary-fixed)] hover:bg-[rgba(230,255,0,0.08)]',
-    ghost: 'bg-white/5 text-[var(--color-on-surface-variant)] border border-white/5 hover:text-[var(--color-primary-fixed)] hover:border-[rgba(230,255,0,0.3)]',
+    ghost: 'bg-[rgba(255,255,255,0.04)] text-[var(--color-on-surface-variant)] border border-white/20 hover:text-[var(--color-primary-fixed)] hover:border-[rgba(230,255,0,0.4)] hover:bg-[rgba(255,255,255,0.08)]',
     danger: 'bg-[var(--color-danger-crimson)] text-white hover:opacity-90',
   }
 
@@ -98,10 +98,11 @@ export function Badge({ children, variant = 'default', className = '' }: {
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string
   error?: string
+  endAdornment?: ReactNode
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
-  { label, error, id: idProp, className = '', ...props }, ref,
+  { label, error, endAdornment, id: idProp, className = '', ...props }, ref,
 ) {
   const autoId = useId()
   const id = idProp ?? autoId
@@ -110,18 +111,26 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       {label && (
         <label htmlFor={id} className="label-caps text-[10px] text-[var(--color-on-surface-variant)]">{label}</label>
       )}
-      <input
-        ref={ref}
-        id={id}
-        className={`
-          w-full bg-white/5 border border-white/5 rounded-2xl px-6 py-4
-          text-[var(--color-on-surface)] placeholder:text-[var(--color-on-surface-variant)]/30
-          focus:border-[rgba(230,255,0,0.5)] focus:outline-none
-          transition-colors duration-300
-          ${error ? 'border-[var(--color-danger-crimson)]' : ''} ${className}
-        `}
-        {...props}
-      />
+      <div className="relative w-full">
+        <input
+          ref={ref}
+          id={id}
+          className={`
+            w-full bg-[rgba(255,255,255,0.04)] border border-white/20 rounded-2xl px-6 py-4
+            text-[var(--color-on-surface)] placeholder:text-[var(--color-on-surface-variant)]/40
+            focus:border-[rgba(230,255,0,0.6)] focus:bg-[rgba(255,255,255,0.08)] focus:outline-none
+            transition-colors duration-300
+            ${endAdornment ? 'pr-14' : ''}
+            ${error ? 'border-[var(--color-danger-crimson)]' : ''} ${className}
+          `}
+          {...props}
+        />
+        {endAdornment && (
+          <div className="absolute right-4 top-1/2 -translate-y-1/2 flex items-center justify-center text-[var(--color-on-surface-variant)]">
+            {endAdornment}
+          </div>
+        )}
+      </div>
       {error && <p className="text-[11px] text-[var(--color-danger-crimson)]">{error}</p>}
     </div>
   )
@@ -140,28 +149,31 @@ export function Spinner({ size = 'md' }: { size?: 'sm' | 'md' | 'lg' }) {
   )
 }
 
-// ── FAROS LOGO (concentric diamond lighthouse) ──
+// ── FAROS LOGO (marca real, ver public/farosWordmark) ──
 export function FarosLogo({ size = 32 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" aria-label="Faros">
-      <path d="M16 2 L28 11 L28 24 L16 30 L4 24 L4 11 Z" stroke="#e6ff00" strokeWidth="1.5" strokeLinejoin="round" fill="none" opacity="0.35" />
-      <path d="M16 6 L25 13 L25 22 L16 27 L7 22 L7 13 Z" stroke="#e6ff00" strokeWidth="1.2" strokeLinejoin="round" fill="none" opacity="0.6" />
-      <path d="M16 10 L22 15 L22 21 L16 24 L10 21 L10 15 Z" stroke="#e6ff00" strokeWidth="1" strokeLinejoin="round" fill="none" opacity="0.9" />
-      <ellipse cx="16" cy="19" rx="3.5" ry="6" fill="#e6ff00" opacity="0.95" />
-      <ellipse cx="16" cy="16" rx="2.5" ry="2.5" fill="#050505" />
-    </svg>
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/farosWordmark/logo-amarillo.png"
+      alt="Faros"
+      style={{ width: size, height: 'auto' }}
+    />
   )
 }
 
 // ── WORDMARK ──
 export function FarosWordmark({ size = 'md' }: { size?: 'sm' | 'md' }) {
-  const textSize = size === 'sm' ? 'text-base' : 'text-lg'
+  const iconSize = size === 'sm' ? 24 : 30
+  const wordmarkHeight = size === 'sm' ? 18 : 24
   return (
     <div className="flex items-center gap-2.5">
-      <FarosLogo size={size === 'sm' ? 22 : 28} />
-      <span className={`font-display font-extrabold tracking-tighter text-white uppercase ${textSize}`}>
-        Faros <span className="text-[var(--color-primary-fixed)]">Training</span>
-      </span>
+      <FarosLogo size={iconSize} />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/farosWordmark/letras-blancas.png"
+        alt="Faros Training"
+        style={{ height: wordmarkHeight, width: 'auto' }}
+      />
     </div>
   )
 }

@@ -83,7 +83,16 @@ html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
-  background: #050505;
+  /* El fondo del <html> es el que pinta el "rubber band" al scrollear
+     más allá de los límites de la página (y la franja del navegador en
+     modo app). En amarillo de marca en vez de la línea blanca. */
+  background: var(--color-primary-fixed);
+  /* Sin esto, tirar del scroll hacia abajo en el tope de la página
+     encadena al gesto nativo de "pull to refresh" del navegador
+     (sobre todo Android/Chrome en modo PWA) — recarga toda la app de
+     golpe. El rebote elástico propio (el "rubber band" de arriba) se
+     conserva igual; esto solo corta la cadena hacia el navegador. */
+  overscroll-behavior-y: contain;
 }
 
 body {
@@ -96,6 +105,43 @@ body {
   min-height: 100dvh;
   overflow-x: hidden;
   padding-bottom: env(safe-area-inset-bottom, 0);
+  overscroll-behavior-y: contain;
+}
+
+/* Quita el flash gris al tocar botones/links en Safari/Chrome móvil —
+   sin esto cualquier tap se ve "de página web" en vez de nativo. Y
+   touch-action:manipulation elimina el retraso de ~300ms y el
+   double-tap-zoom en elementos interactivos. */
+a, button, [role='button'], input, textarea, select {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* El popup de un <select> lo pinta el sistema operativo, no el CSS de la
+   página: hereda `color` (blanco) pero NO el fondo translúcido del control,
+   así que en Windows las opciones salían blancas sobre el blanco del OS y
+   solo se leía la resaltada. color-scheme le dice al navegador que use su
+   paleta oscura; la regla de `option` cubre los que la ignoran (Firefox). */
+select {
+  color-scheme: dark;
+}
+
+select option {
+  background-color: #111;
+  color: #f5f5f5;
+}
+
+/* iOS Safari hace zoom automático al enfocar un input con font-size
+   menor a 16px — y en modo PWA (standalone) ese zoom a veces se queda
+   "pegado" al cerrar el teclado, desarmando el layout. Forzamos 16px
+   SOLO en mobile (donde aplica el bug); en desktop no toca nada del
+   tamaño ya calibrado por componente. !important porque las utilidades
+   de Tailwind (ej. text-[13px] en los inputs de chat) tienen más
+   especificidad que un selector de elemento simple. */
+@media (max-width: 767px) {
+  input, textarea, select {
+    font-size: 16px !important;
+  }
 }
 
 /* En @layer base: sin capa, este reset gana a las utilidades de
@@ -288,6 +334,56 @@ body {
   100% { transform: scale(11); opacity: 0; }
 }
 
+/* ── Splash de entrada — marea (BootSplash) ──
+   Franja de agua calma en la base, con la superficie ondulando sin
+   parar (.faros-ola, loop horizontal sin fin — dos copias del mismo
+   trazo, tamaño 200%, al trasladar -50% queda perfecto porque el
+   patrón se repite cada 50% del ancho).
+
+   Al final: la marea sube, cubre TODA la pantalla, y sigue bajando
+   hasta desaparecer del todo por abajo (farosMareaCiclo). El fondo
+   negro (.faros-fondo) se apaga (opacity→0) escondido bajo el amarillo
+   justo en el instante en que la marea cubre completo — desde ahí la
+   página real ya queda detrás, y se revela sola a medida que la marea
+   se retira, sin necesidad de un fundido aparte. */
+.faros-marea {
+  animation: farosMareaIdle 3.2s ease-in-out infinite;
+}
+.faros-marea--ciclo {
+  animation: farosMareaCiclo 0.95s forwards;
+}
+@keyframes farosMareaIdle {
+  0%, 100% { transform: translateY(90%); }
+  50%      { transform: translateY(87%); }
+}
+@keyframes farosMareaCiclo {
+  0%   { transform: translateY(90%); animation-timing-function: cubic-bezier(0.6, 0, 0.2, 1); }
+  38%  { transform: translateY(44%); animation-timing-function: linear; }
+  46%  { transform: translateY(44%); animation-timing-function: cubic-bezier(0.4, 0, 0.8, 1); }
+  100% { transform: translateY(108%); }
+}
+.faros-fondo--ciclo {
+  animation: farosFondoApaga 0.95s forwards;
+}
+@keyframes farosFondoApaga {
+  0%, 40% { opacity: 1; }
+  42%, 100% { opacity: 0; }
+}
+.faros-contenido--ciclo {
+  animation: farosContenidoApaga 0.95s forwards;
+}
+@keyframes farosContenidoApaga {
+  0%, 22% { opacity: 1; }
+  36%, 100% { opacity: 0; }
+}
+.faros-ola {
+  animation: farosOlaScroll 7s linear infinite;
+}
+@keyframes farosOlaScroll {
+  from { transform: translateX(0); }
+  to   { transform: translateX(-50%); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -295,6 +391,117 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── Cronograma de carga: el día se expande en su sitio ──
+   Al pasar el mouse (o enfocar con teclado) la celda crece hasta una
+   tarjeta con la información del día, sin ventana flotante: nace de la
+   propia celda y por eso se ve de qué día habla.
+   La geometría es CSS puro con unidades de contenedor: cada celda es un
+   contenedor de tamaño (100cqw × 100cqh = la celda) y la tarjeta se mide
+   y se recorta a partir de él, así que sirve igual con celdas de 30px
+   que con las de 170px del planificador. Sólo se anima clip-path,
+   opacidad y color (nada de layout). El puntero fino la abre con una
+   espera mínima (que no salten tarjetas al pasar de largo) y se cierra
+   recogiéndose dentro de la celda; el teclado, al instante. */
+.cal-dia {
+  position: relative;
+  container-type: size;
+}
+
+.cal-carta {
+  /* Tamaño final: el de la tarjeta, o el de la celda si ésta ya es mayor. */
+  --w: max(100cqw, 11.5rem);
+  --h: max(100cqh, var(--alto, 6.5rem));
+  /* Cuánto sobresale de la celda: repartido a los lados (centrada) o todo
+     hacia un lado en las columnas de los bordes (data-ancla). */
+  --dx: calc(var(--w) - 100cqw);
+  --dy: calc(var(--h) - 100cqh);
+  --it: calc(var(--dy) / 2);
+  --il: calc(var(--dx) / 2);
+  --ir: calc(var(--dx) / 2);
+
+  position: absolute;
+  z-index: 20;
+  left: calc(var(--il) * -1);
+  top: calc(var(--it) * -1);
+  width: var(--w);
+  height: var(--h);
+  border: 2px solid var(--borde);
+  border-radius: 8px;
+  background-color: var(--fondo);
+  /* Sólo visual: el puntero y el clic llegan a la celda de abajo, así que
+     cada celda sigue al alcance aunque la tarjeta de su vecina la tape. */
+  pointer-events: none;
+  /* Cerrada, el recorte es exactamente la celda: lo que se ve es la celda. */
+  clip-path: inset(var(--it) var(--ir) var(--it) var(--il) round 6px);
+  opacity: 0;
+  visibility: hidden;
+  /* Cierre = la apertura al revés: la tarjeta se recoge dentro de la celda (el recorte
+     vuelve a ser la celda y el fondo recupera su color) y sólo al final se funde, para
+     dejar ver el número de la celda, que estuvo tapado. Si el fundido empezara a la vez,
+     la tarjeta desaparecería antes de que se la viera recogerse. */
+  transition:
+    clip-path 180ms var(--ease-out),
+    background-color 180ms var(--ease-out),
+    opacity 90ms linear 90ms,
+    visibility 0s linear 180ms;
+}
+.cal-dia[data-ancla='izq'] .cal-carta { --il: 0px; --ir: var(--dx); }
+.cal-dia[data-ancla='der'] .cal-carta { --il: var(--dx); --ir: 0px; }
+
+.cal-carta-contenido {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px;
+  opacity: 0;
+  transition: opacity 60ms var(--ease-out);
+}
+
+/* Mientras su tarjeta se recoge (el JS marca data-saliendo ~200ms), la celda sigue por encima
+   de las demás pero por debajo de la que se está abriendo. */
+.cal-dia[data-saliendo] { z-index: 25; }
+
+@media (hover: hover) and (pointer: fine) {
+  .cal-dia:hover { z-index: 30; }
+  .cal-dia:hover .cal-carta {
+    clip-path: inset(0 round 8px);
+    opacity: 1;
+    visibility: visible;
+    background-color: #111;
+    transition:
+      clip-path 150ms var(--ease-out) 70ms,
+      opacity 150ms var(--ease-out) 70ms,
+      background-color 150ms var(--ease-out) 70ms,
+      visibility 0s linear 70ms;
+  }
+  .cal-dia:hover .cal-carta-contenido {
+    opacity: 1;
+    transition: opacity 90ms var(--ease-out) 130ms;
+  }
+  /* Recién cerrada la tarjeta de una celda (el JS marca data-reciente unos
+     300ms), la de la siguiente abre sin animación ni espera. Sólo la apertura:
+     el cierre conserva su fundido, así al cruzar el hueco entre celdas no parpadea. */
+  .cal-grid[data-reciente] .cal-dia:hover .cal-carta,
+  .cal-grid[data-reciente] .cal-dia:hover .cal-carta-contenido { transition: none; }
+}
+
+/* Teclado: la misma tarjeta, sin espera ni animación. */
+.cal-dia:has(> button:focus-visible) { z-index: 30; }
+.cal-dia:has(> button:focus-visible) .cal-carta {
+  clip-path: inset(0 round 8px);
+  opacity: 1;
+  visibility: visible;
+  background-color: #111;
+  transition: none;
+}
+.cal-dia:has(> button:focus-visible) .cal-carta-contenido { opacity: 1; transition: none; }
+/* Si el último gesto fue de teclado (data-teclado, lo marca el JS), también el cierre es instantáneo. */
+.cal-grid[data-teclado] .cal-carta,
+.cal-grid[data-teclado] .cal-carta-contenido { transition: none; }
 
 /* ── Material Symbols ── */
 .material-symbols-outlined {

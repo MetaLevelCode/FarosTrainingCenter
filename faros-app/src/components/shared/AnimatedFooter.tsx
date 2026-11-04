@@ -12,6 +12,7 @@ import type { ComponentProps, ReactNode } from 'react'
 import Link from 'next/link'
 import { motion, useReducedMotion } from 'motion/react'
 import { FarosLogo } from '@/components/ui'
+import { MetaLevelWatermark } from '@/components/shared/MetaLevelWatermark'
 
 type IconoProps = { className?: string }
 
@@ -65,9 +66,9 @@ const SECCIONES: Seccion[] = [
   {
     titulo: 'Síguenos',
     enlaces: [
-      { titulo: 'Instagram', href: '#', icono: Instagram },
-      { titulo: 'Facebook', href: '#', icono: Facebook },
-      { titulo: 'WhatsApp', href: '#', icono: WhatsApp },
+      { titulo: 'Instagram', href: 'https://www.instagram.com/faros.training?stkn=MTRvbWY3cXZhOHBmdA%3D%3D&utm_source=qr', icono: Instagram },
+      { titulo: 'Facebook', href: 'https://facebook.com/farostraining', icono: Facebook },
+      { titulo: 'WhatsApp', href: 'https://wa.me/573000000000', icono: WhatsApp },
     ],
   },
 ]
@@ -110,6 +111,11 @@ export function AnimatedFooter() {
             </Entrada>
           ))}
         </div>
+      </div>
+      
+      {/* ── MetaLevel Code Watermark ── */}
+      <div className="w-full mt-16 pt-8 border-t border-[var(--color-surface-stroke)] flex justify-center">
+        <MetaLevelWatermark />
       </div>
     </footer>
   )
