@@ -4,6 +4,9 @@
     "rootDir": "/",
     "ignore": [
       "node_modules",
+      ".next",
+      "public/models/avatar_original.glb",
+      "public/models/avatar_matte.glb",
       ".git",
       "firebase-debug.log",
       "firebase-debug.*.log",
