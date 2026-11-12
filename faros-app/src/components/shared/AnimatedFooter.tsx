@@ -13,6 +13,7 @@ import Link from 'next/link'
 import { motion, useReducedMotion } from 'motion/react'
 import { FarosLogo } from '@/components/ui'
 import { MetaLevelWatermark } from '@/components/shared/MetaLevelWatermark'
+import { WHATSAPP_URL } from '@/lib/site'
 
 type IconoProps = { className?: string }
 
@@ -68,7 +69,8 @@ const SECCIONES: Seccion[] = [
     enlaces: [
       { titulo: 'Instagram', href: 'https://www.instagram.com/faros.training?stkn=MTRvbWY3cXZhOHBmdA%3D%3D&utm_source=qr', icono: Instagram },
       { titulo: 'Facebook', href: 'https://facebook.com/farostraining', icono: Facebook },
-      { titulo: 'WhatsApp', href: 'https://wa.me/573000000000', icono: WhatsApp },
+      // Solo aparece cuando hay un número real configurado (NEXT_PUBLIC_WHATSAPP_NUMBER).
+      ...(WHATSAPP_URL ? [{ titulo: 'WhatsApp', href: WHATSAPP_URL, icono: WhatsApp }] : []),
     ],
   },
 ]

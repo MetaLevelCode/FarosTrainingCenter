@@ -4,6 +4,7 @@ import { AuthProvider } from '@/contexts/AuthContext'
 import { ServiceWorkerRegister } from '@/components/shared/ServiceWorkerRegister'
 import { InstallPrompt } from '@/components/shared/InstallPrompt'
 import { BootSplash } from '@/components/shared/BootSplash'
+import { SITE_URL } from '@/lib/site'
 import './globals.css'
 
 // Self-hosted via next/font: zero render-blocking requests, no CLS.
@@ -58,14 +59,41 @@ const SPLASH_LINKS = SPLASH_DEVICES.flatMap((d) => ([
   },
 ]))
 
+const DESCRIPCION =
+  'Plataforma integral de entrenamiento acuático de élite. Planes, asistencia, rankings y analítica en tiempo real.'
+
 export const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
   title: {
     default: 'Faros Training | Elite Performance',
     template: '%s | Faros Training',
   },
-  description:
-    'Plataforma integral de entrenamiento acuático de élite. Planes, asistencia, rankings y analítica en tiempo real.',
+  description: DESCRIPCION,
   applicationName: 'Faros Training',
+  alternates: { canonical: '/' },
+  // Vista previa al compartir el enlace (WhatsApp, Instagram, Facebook…).
+  openGraph: {
+    type: 'website',
+    locale: 'es_CO',
+    url: '/',
+    siteName: 'Faros Training',
+    title: 'Faros Training | Entrenamiento acuático en Risaralda',
+    description: DESCRIPCION,
+    images: [
+      {
+        url: '/media/hero-poster.jpg',
+        width: 1024,
+        height: 576,
+        alt: 'Faros Training — Entrenamiento · Ciencia · Rendimiento',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Faros Training | Entrenamiento acuático en Risaralda',
+    description: DESCRIPCION,
+    images: ['/media/hero-poster.jpg'],
+  },
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
