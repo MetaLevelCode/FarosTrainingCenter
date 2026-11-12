@@ -38,6 +38,13 @@ function timestampToInputDate(ts: number): string {
   return `${yyyy}-${mm}-${dd}`
 }
 
+const PERIODO_TODO = 'todo'
+
+function claveMes(ts: number): string {
+  const d = new Date(ts)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
 function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: number }) {
   return (
     <motion.div
@@ -68,6 +75,8 @@ export default function FinanzasPage() {
   const [formDescripcion, setFormDescripcion] = useState('')
   const [formContexto, setFormContexto] = useState('')
   const [formFecha, setFormFecha] = useState(() => new Date().toISOString().slice(0, 10))
+  // Periodo que se está viendo en KPIs e historial: 'YYYY-MM' o 'todo' (global). Arranca en el mes actual.
+  const [mesSel, setMesSel] = useState(() => claveMes(Date.now()))
   const [guardandoMovimiento, setGuardandoMovimiento] = useState(false)
   const [errorMovimiento, setErrorMovimiento] = useState<string | null>(null)
 
@@ -391,14 +400,39 @@ export default function FinanzasPage() {
   const pendientes = useMemo(() => transacciones.filter((t) => t.estado === 'pendiente'), [transacciones])
   const historial = useMemo(() => transacciones.filter((t) => t.estado !== 'pendiente'), [transacciones])
 
+  const esTodo = mesSel === PERIODO_TODO
+  const movimientosMes = useMemo(
+    () => (esTodo ? movimientos : movimientos.filter((m) => claveMes(m.fecha) === mesSel)),
+    [movimientos, mesSel, esTodo],
+  )
   const ingresosTotal = useMemo(
-    () => movimientos.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + m.monto, 0),
-    [movimientos],
+    () => movimientosMes.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + m.monto, 0),
+    [movimientosMes],
   )
   const egresosTotal = useMemo(
-    () => movimientos.filter((m) => m.tipo === 'egreso').reduce((s, m) => s + m.monto, 0),
+    () => movimientosMes.filter((m) => m.tipo === 'egreso').reduce((s, m) => s + m.monto, 0),
+    [movimientosMes],
+  )
+  // Balance histórico (todos los meses), se muestra como referencia.
+  const balanceAcumulado = useMemo(
+    () => movimientos.reduce((s, m) => s + (m.tipo === 'ingreso' ? m.monto : -m.monto), 0),
     [movimientos],
   )
+  // Meses con movimientos + el actual, del más reciente al más antiguo.
+  const mesesDisponibles = useMemo(() => {
+    const claves = new Set<string>([claveMes(Date.now())])
+    for (const m of movimientos) claves.add(claveMes(m.fecha))
+    return Array.from(claves).sort().reverse().map((clave) => {
+      const [y, mo] = clave.split('-').map(Number)
+      const d = new Date(y, mo - 1, 1)
+      return {
+        clave,
+        label: d.toLocaleDateString('es-CO', { month: 'short' }).replace('.', ''),
+        anio: y,
+      }
+    })
+  }, [movimientos])
+  const sufijoPeriodo = esTodo ? 'totales' : 'del mes'
 
   async function aprobar(t: Transaccion) {
     if (!user) return
@@ -471,7 +505,7 @@ export default function FinanzasPage() {
         throw new Error(data.error ?? `HTTP ${res.status}`)
       }
       setTransacciones((prev) => prev.map((x) => x.id === t.id
-        ? { ...x, estado: 'rechazada', motivo_rechazo: motivo, comprobante_url: null }
+        ? { ...x, estado: 'rechazada', motivo_rechazo: motivo, comprobante_url: null, fecha_comprobante: null }
         : x))
       setMostrarRechazo(null)
     } catch (err: any) {
@@ -684,12 +718,49 @@ export default function FinanzasPage() {
           </Reveal>
         )}
 
+        {/* ── Selector de periodo ── */}
+        <div
+          role="tablist"
+          aria-label="Periodo de finanzas"
+          className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {[{ clave: PERIODO_TODO, label: 'Todo', anio: null as number | null }, ...mesesDisponibles].map((p, i, arr) => {
+            const activo = p.clave === mesSel
+            // Muestra el año solo cuando cambia respecto al chip anterior.
+            const mostrarAnio = p.anio !== null && (i === 1 || arr[i - 1].anio !== p.anio)
+            return (
+              <button
+                key={p.clave}
+                type="button"
+                role="tab"
+                aria-selected={activo}
+                onClick={() => setMesSel(p.clave)}
+                className={`relative shrink-0 rounded-full px-4 py-2 text-xs font-bold uppercase tracking-wider transition-colors ${
+                  activo ? 'text-[var(--color-on-primary,#000)]' : 'text-white/60 hover:text-white bg-white/5 hover:bg-white/10'
+                }`}
+              >
+                {activo && (
+                  <motion.span
+                    layoutId="periodo-activo"
+                    className="absolute inset-0 rounded-full bg-[var(--color-primary-fixed)]"
+                    transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+                  />
+                )}
+                <span className="relative z-10">
+                  {p.label}
+                  {mostrarAnio && <span className="opacity-60"> {String(p.anio).slice(2)}</span>}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
         {/* ── KPIs ── */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[
-            { label: 'Ingresos', value: COP.format(ingresosTotal), tone: 'success', icon: 'trending_up' },
-            { label: 'Egresos', value: COP.format(egresosTotal), tone: 'danger', icon: 'trending_down' },
-            { label: 'Balance', value: COP.format(ingresosTotal - egresosTotal), tone: 'primary', icon: 'account_balance' },
+            { label: `Ingresos ${sufijoPeriodo}`, value: COP.format(ingresosTotal), tone: 'success', icon: 'trending_up' },
+            { label: `Egresos ${sufijoPeriodo}`, value: COP.format(egresosTotal), tone: 'danger', icon: 'trending_down' },
+            { label: `Balance ${sufijoPeriodo}`, value: COP.format(ingresosTotal - egresosTotal), tone: 'primary', icon: 'account_balance' },
             { label: 'Pendientes', value: String(pendientes.length), tone: 'white', icon: 'pending' },
           ].map((s, i) => (
             <Reveal key={s.label} delay={0.05 * i}>
@@ -707,6 +778,11 @@ export default function FinanzasPage() {
                   : 'text-white'
                 }`}>{s.value}</p>
                 <p className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50 mt-2">{s.label}</p>
+                {s.label.startsWith('Balance') && !esTodo && (
+                  <p className="text-[10px] text-[var(--color-on-surface-variant)]/50 mt-1">
+                    Acumulado: {COP.format(balanceAcumulado)}
+                  </p>
+                )}
               </Card>
             </Reveal>
           ))}
@@ -971,17 +1047,17 @@ export default function FinanzasPage() {
                   Toca o haz clic en cualquier fila para ver el desglose completo, hora exacta, alumno y contexto.
                 </p>
               </div>
-              <Badge variant="default">{movimientos.length} registros</Badge>
+              <Badge variant="default">{movimientosMes.length} registros</Badge>
             </div>
-            {movimientos.length === 0 ? (
+            {movimientosMes.length === 0 ? (
               <div className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
-                Sin movimientos registrados.
+                {esTodo ? 'Sin movimientos registrados.' : 'Sin movimientos registrados en este mes.'}
               </div>
             ) : (
               <>
                 {/* ── Vista móvil: Lista táctil de movimientos ── */}
                 <div className="md:hidden divide-y divide-white/5">
-                  {movimientos.map((m) => {
+                  {movimientosMes.map((m) => {
                     const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
                     const alumno = m.nombreUsuario || linkedTx?.nombre_usuario || null
                     const horaTexto = formatHoraExacta(m.creadoEn || m.fecha)
@@ -1074,7 +1150,7 @@ export default function FinanzasPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {movimientos.map((m) => {
+                      {movimientosMes.map((m) => {
                         const linkedTx = m.transaccionId ? transaccionesMap.get(m.transaccionId) : null
                         const alumno = m.nombreUsuario || linkedTx?.nombre_usuario || null
                         const horaTexto = formatHoraExacta(m.creadoEn || m.fecha)

@@ -326,6 +326,8 @@ export interface Transaccion {
   monto: number
   monto_disponible?: boolean  // false = "tarifa por confirmar"
   comprobante_url?: string | null
+  /** Momento en que el alumno envió el comprobante (el dinero "llegó" ese día). */
+  fecha_comprobante?: number | null
   estado: 'pendiente' | 'aprobada' | 'rechazada'
   fecha_solicitud: number
   fecha_revision?: number | null
@@ -339,6 +341,9 @@ export interface Transaccion {
   // Selección del wizard guardada para que el admin sepa qué pidió el alumno
   seleccion?: import('./planes').SeleccionPlan
   solicitudId?: string | null  // vinculado si proviene de una solicitud personalizada previa
+  /** true cuando el alumno renovó con un clic (misma selección que la suscripción previa). */
+  renovacion?: boolean
+  suscripcionRenovadaId?: string | null
 }
 
 // ── clases/{claseId} ─────────────────────────────────────────

@@ -249,13 +249,13 @@ service cloud.firestore {
       allow create: if false;
 
       // Admin puede actualizar cualquier campo (aprobar / rechazar).
-      // El propio estudiante puede actualizar SOLO comprobante_url en su tx pendiente.
+      // El propio estudiante puede actualizar SOLO comprobante_url y fecha_comprobante en su tx pendiente.
       allow update: if isAdmin()
         || (isEstudiante()
             && resource.data.usuarioId == request.auth.uid
             && resource.data.estado == 'pendiente'
             && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['comprobante_url']));
+               .hasOnly(['comprobante_url', 'fecha_comprobante']));
       allow delete: if isAdmin();
     }
 

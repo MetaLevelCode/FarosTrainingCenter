@@ -55,6 +55,7 @@ export async function POST(
       adminQueAprobo: decoded.uid,
       motivo_rechazo: motivo,
       comprobante_url: null,
+      fecha_comprobante: null,
     })
 
     // 1b. Notificar al alumno, con el motivo.

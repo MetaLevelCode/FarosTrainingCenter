@@ -315,6 +315,12 @@ export default function PlanesFlowPage() {
   // uno adicional sin perder de vista los que ya tiene.
   const [agregandoOtro, setAgregandoOtro] = useState(false)
 
+  // Renovación en un clic: historial de suscripciones (para reutilizar la
+  // selección del plan anterior) y estado del botón "Renovar".
+  const [todasSuscripciones, setTodasSuscripciones] = useState<Suscripcion[]>([])
+  const [renovandoId, setRenovandoId] = useState<string | null>(null)
+  const [errorRenovar, setErrorRenovar] = useState<string | null>(null)
+
   // ── Selección de profesor y horarios para Personalizado ──
   const [profesoresPersonal, setProfesoresPersonal] = useState<ProfesorPersonal[]>([])
   const [profesorSel, setProfesorSel] = useState<string>('')
@@ -469,14 +475,40 @@ export default function PlanesFlowPage() {
   const planesActivosEfecto = listaSuscripciones(user).filter((s) => s.estado === 'activa')
   const suscIdPrimario = [...planesActivosEfecto].sort((a, b) => a.fechaVencimiento - b.fechaVencimiento)[0]?.suscripcionId
   useEffect(() => {
-    if (!user?.uid || !suscIdPrimario) return
+    if (!user?.uid) return
     getSuscripcionesUsuario(user.uid)
       .then((ss) => {
-        const s = ss.find((x) => x.id === suscIdPrimario) ?? ss[0] ?? null
-        setSuscripcionDetalle(s)
+        setTodasSuscripciones(ss)
+        if (suscIdPrimario) setSuscripcionDetalle(ss.find((x) => x.id === suscIdPrimario) ?? ss[0] ?? null)
       })
       .catch(() => {})
   }, [user?.uid, suscIdPrimario])
+
+  // Planes que el alumno puede renovar sin volver a armar nada: la última
+  // suscripción de cada sub-modalidad cuando ya venció, no le quedan
+  // sesiones o vence en ≤7 días (mismo umbral que valida el servidor).
+  // Se excluyen Vacaciones y Especiales: son programas puntuales, no mensuales.
+  const renovables = useMemo(() => {
+    const ahora = Date.now()
+    const vistos = new Set<string>()
+    const entradas = listaSuscripciones(user)
+    const lista: Suscripcion[] = []
+    for (const s of todasSuscripciones) { // ya vienen de más nueva a más vieja
+      const sel = s.seleccion
+      if (!sel?.tipo || s.estado === 'cancelada') continue
+      if (sel.tipo === 'vacaciones' || sel.tipo === 'plantilla') continue
+      const clave = [sel.tipo, sel.personalId ?? '', sel.combinacionId ?? '', sel.grupoId ?? '', sel.profesorVirtualId ?? ''].join('|')
+      if (vistos.has(clave)) continue
+      vistos.add(clave) // solo la más reciente de cada plan: si ya la renovó, la vieja no aplica
+      // Miembros de un grupo compartido no renuevan: solo quien lo compró.
+      const entrada = entradas.find((e) => e.suscripcionId === s.id)
+      if (s.grupoId && entrada && !entrada.esJefeGrupo) continue
+      const porVencer = s.fecha_vencimiento <= ahora + 7 * 86_400_000
+      if (s.estado === 'activa' && !porVencer && s.sesiones_restantes > 0) continue
+      lista.push(s)
+    }
+    return lista
+  }, [todasSuscripciones, user])
 
   const tiposDinamicos = useMemo(() => {
     const t = [...TIPOS]
@@ -656,6 +688,115 @@ export default function PlanesFlowPage() {
     } finally {
       setSolicitando(false)
     }
+  }
+
+  // Renueva reutilizando el plan anterior (grupo, horario, dirección,
+  // profesor…): el servidor toma la selección de la suscripción previa y
+  // crea la transacción; acá solo se salta al paso del comprobante.
+  async function renovar(s: Suscripcion) {
+    if (!s.seleccion) return
+    setRenovandoId(s.id)
+    setErrorRenovar(null)
+    try {
+      const { getAuth } = await import('firebase/auth')
+      const idToken = await getAuth().currentUser?.getIdToken()
+      if (!idToken) throw new Error('No autenticado')
+
+      const res = await fetch('/api/transacciones', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify({ renovarSuscripcionId: s.id }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? 'No se pudo renovar el plan')
+
+      const accion: AccionGrupo = esPlanGrupal(s.seleccion.tipo, s.seleccion.personalId) ? 'adquirir' : null
+      setSel(s.seleccion)
+      setAccionGrupo(accion)
+      setStepIdx(stepsFor(s.seleccion.tipo, s.seleccion.personalId, accion).length - 1)
+      setTransaccionId(data.transaccionId)
+      setSolicitado(true)
+    } catch (err: any) {
+      setErrorRenovar(err.message ?? 'No se pudo renovar el plan. Intenta de nuevo.')
+    } finally {
+      setRenovandoId(null)
+    }
+  }
+
+  // Tarjetas "Renueva con un clic" — se muestran en la pantalla de plan
+  // activo (cuando está por vencer) y al inicio del wizard (plan vencido).
+  function tarjetasRenovar() {
+    if (renovables.length === 0) return null
+    return (
+      <div className="space-y-4">
+        <p className="label-caps text-[10px] text-[var(--color-primary-fixed)]">Renueva con un clic</p>
+        {renovables.map((s) => {
+          const sel = s.seleccion!
+          const r = resumenPlan(sel)
+          const p = calcularPrecio(sel, tarifasEfectivas)
+          const venceDate = parseVencimiento(s.fecha_vencimiento)
+          const vencido = s.estado !== 'activa' || s.fecha_vencimiento <= Date.now() || s.sesiones_restantes <= 0
+          const horario = sel.tipo === 'personal' && solicitudPersonal?.estado === 'aceptada' ? solicitudPersonal : null
+          return (
+            <Card key={s.id} padding="lg">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-display text-lg font-black text-white uppercase tracking-tight">{s.nombre_plan || r.titulo}</p>
+                  <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-1">
+                    {r.subtitulo} · {p.detalleFrecuencia}
+                  </p>
+                </div>
+                <span className={`label-caps text-[9px] shrink-0 ${vencido ? 'text-[var(--color-danger-crimson)]' : 'text-[var(--color-on-surface-variant)]/50'}`}>
+                  {vencido ? 'Vencido' : 'Vence'} {venceDate?.toLocaleDateString('es-CO', { day: '2-digit', month: 'short' })}
+                </span>
+              </div>
+
+              {horario ? (
+                <div className="mt-4 space-y-1 border-t border-white/5 pt-3">
+                  {(horario.franjas ?? []).map((f, i) => (
+                    <p key={i} className="text-xs text-[var(--color-on-surface-variant)]/80 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[13px] text-[var(--color-primary-fixed)]">event</span>
+                      {DIAS[f.dow]}: {f.horaInicio} – {f.horaFin}
+                    </p>
+                  ))}
+                  {horario.direccion && (
+                    <p className="text-xs text-[var(--color-on-surface-variant)]/60 flex items-center gap-1.5">
+                      <span className="material-symbols-outlined text-[13px]">location_on</span>
+                      {horario.direccion}
+                    </p>
+                  )}
+                </div>
+              ) : r.horarios.length > 0 ? (
+                <div className="mt-4 flex flex-wrap gap-2 border-t border-white/5 pt-3">
+                  {r.horarios.map((h) => (
+                    <span key={h} className="label-caps text-[9px] px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-[var(--color-on-surface-variant)]/80">{h}</span>
+                  ))}
+                </div>
+              ) : null}
+
+              <div className="mt-5 flex items-end justify-between gap-4">
+                <span className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50">Total</span>
+                <span className="font-display text-2xl font-black text-[var(--color-primary-fixed)] leading-none">
+                  {p.disponible ? fmtCOP(p.total) : 'Por confirmar'}
+                </span>
+              </div>
+              <Button
+                fullWidth size="lg" className="mt-5"
+                onClick={() => renovar(s)}
+                loading={renovandoId === s.id}
+                disabled={renovandoId !== null}
+              >
+                <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                Renovar mismo plan
+              </Button>
+            </Card>
+          )
+        })}
+        {errorRenovar && (
+          <p className="text-xs text-[var(--color-danger-crimson)] text-center">{errorRenovar}</p>
+        )}
+      </div>
+    )
   }
 
   async function cancelarSolicitudPersonal() {
@@ -1087,9 +1228,22 @@ export default function PlanesFlowPage() {
                 <div className="flex-1 min-w-0">
                   <p className="font-display font-black text-white text-sm">Tu plan vence pronto</p>
                   <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-0.5">
-                    Contacta a administración para renovarlo antes de que caduque.
+                    {renovables.length > 0
+                      ? 'Renuévalo abajo con un clic: mantiene tu mismo plan, horario y dirección.'
+                      : 'Contacta a administración para renovarlo antes de que caduque.'}
                   </p>
                 </div>
+              </motion.div>
+            )}
+
+            {/* ── Renovación en un clic ── */}
+            {renovables.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.5, delay: 0.3, ease: EASE }}
+              >
+                {tarjetasRenovar()}
               </motion.div>
             )}
 
@@ -1469,6 +1623,14 @@ export default function PlanesFlowPage() {
             {/* PASO: TIPO */}
             {stepKey === 'tipo' && (
               <div className="space-y-6">
+                {renovables.length > 0 && (
+                  <>
+                    {tarjetasRenovar()}
+                    <p className="label-caps text-[10px] text-[var(--color-on-surface-variant)]/50 pt-4">
+                      O arma un plan nuevo
+                    </p>
+                  </>
+                )}
                 {tiposDinamicos.map((t) => (
                   <ChoiceCard
                     key={t.id}

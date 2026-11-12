@@ -32,13 +32,75 @@ export async function POST(req: NextRequest) {
     const decoded = await getAdminAuth().verifyIdToken(token)
     const uid = decoded.uid
 
-    const body = await req.json() as { seleccion: SeleccionPlan }
-    if (!body?.seleccion?.tipo) {
+    const body = await req.json() as { seleccion?: SeleccionPlan; renovarSuscripcionId?: string }
+    const renovarId = typeof body?.renovarSuscripcionId === 'string' ? body.renovarSuscripcionId : null
+    if (!renovarId && !body?.seleccion?.tipo) {
       return NextResponse.json({ error: 'Selección inválida' }, { status: 400 })
     }
-    const { seleccion } = body
 
     const db = getAdminDb()
+
+    // Renovación: la selección (plan, grupo, frecuencia, coach…) se toma de
+    // la suscripción previa guardada en el servidor, nunca del cliente — así
+    // el alumno no vuelve a pasar por el wizard y no puede alterar el plan
+    // renovado. El horario/dirección de los personalizados ya vive en su
+    // solicitud aceptada (aprobarTransaccion extiende esas mismas clases).
+    let seleccion = body.seleccion as SeleccionPlan
+    let renovacionDe: string | null = null
+    if (renovarId) {
+      const suscSnap = await db.collection('suscripciones').doc(renovarId).get()
+      const susc = suscSnap.data()
+      if (!suscSnap.exists || !susc || susc.usuarioId !== uid) {
+        return NextResponse.json({ error: 'Plan no encontrado' }, { status: 404 })
+      }
+      if (!susc.seleccion?.tipo || susc.estado === 'cancelada') {
+        return NextResponse.json({ error: 'Este plan no se puede renovar automáticamente. Elige un plan nuevo.' }, { status: 409 })
+      }
+
+      // Solo se renueva cuando está por vencer, vencido o sin sesiones: antes
+      // de eso el pago nuevo no suma al plan vigente y se perdería tiempo.
+      const ahoraMs = Date.now()
+      const vigente = susc.estado === 'activa'
+        && (susc.fecha_vencimiento ?? 0) > ahoraMs + 7 * 86_400_000
+        && (susc.sesiones_restantes ?? 0) > 0
+      if (vigente) {
+        return NextResponse.json({ error: 'Tu plan aún tiene días y sesiones disponibles. Podrás renovarlo cuando falten 7 días o menos.' }, { status: 409 })
+      }
+
+      // Grupos compartidos: solo quien compró (jefe) renueva el grupo.
+      if (susc.grupoId) {
+        const grupoSnap = await db.collection('grupos_personalizados').doc(susc.grupoId).get()
+        if (grupoSnap.exists && grupoSnap.data()?.jefeId !== uid) {
+          return NextResponse.json({ error: 'Solo quien adquirió el plan puede renovarlo' }, { status: 403 })
+        }
+      }
+
+      // Personalizado: sin horario aceptado previo no hay clases que extender.
+      if (susc.seleccion.tipo === 'personal') {
+        const solSnap = await db.collection('solicitudes_personalizadas')
+          .where('alumnoId', '==', uid)
+          .where('estado', '==', 'aceptada')
+          .limit(1)
+          .get()
+        if (solSnap.empty) {
+          return NextResponse.json({ error: 'No encontramos un horario aceptado para renovar. Solicita tu horario de nuevo.' }, { status: 409 })
+        }
+      }
+
+      seleccion = susc.seleccion as SeleccionPlan
+      renovacionDe = renovarId
+    }
+
+    // Evita duplicar el cobro: una sola transacción pendiente por alumno.
+    const pendienteSnap = await db.collection('transacciones')
+      .where('usuarioId', '==', uid)
+      .where('estado', '==', 'pendiente')
+      .limit(1)
+      .get()
+    if (renovacionDe && !pendienteSnap.empty) {
+      return NextResponse.json({ error: 'Ya tienes un pago pendiente de revisión' }, { status: 409 })
+    }
+
     const userSnap = await db.collection('usuarios').doc(uid).get()
     if (!userSnap.exists) {
       return NextResponse.json({ error: 'Usuario no encontrado' }, { status: 404 })
@@ -89,10 +151,11 @@ export async function POST(req: NextRequest) {
       comprobante_url: null,
       fecha_solicitud: now,
       creadoEn: now,
+      ...(renovacionDe ? { renovacion: true, suscripcionRenovadaId: renovacionDe } : {}),
     })
 
     log.info({
-      scope: 'transacciones', event: 'creada', ip, uid,
+      scope: 'transacciones', event: renovacionDe ? 'renovacion_creada' : 'creada', ip, uid,
       transaccionId: ref.id,
       monto_disponible: precio.disponible,
       monto: precio.disponible ? precio.total : 0,

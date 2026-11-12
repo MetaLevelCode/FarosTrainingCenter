@@ -506,7 +506,9 @@ export async function aprobarTransaccion(
       categoriaNombre: 'Planes',
       descripcion: `${nombrePlan} — ${nombreAlumno}`,
       contexto: contextoAprobacion,
-      fecha: now,
+      // El dinero llegó cuando el alumno envió el comprobante, no cuando
+      // el admin aprobó. Transacciones viejas sin fecha_comprobante caen a "ahora".
+      fecha: t.fecha_comprobante ?? now,
       origen: 'transaccion_aprobada',
       transaccionId,
       usuarioId: t.usuarioId,
@@ -796,7 +798,12 @@ export async function updateComprobanteTransaccion(
   const [{ db }, { doc, updateDoc, addDoc, collection }] = await Promise.all([
     getFirebase(), import('firebase/firestore'),
   ])
-  await updateDoc(doc(db, 'transacciones', transaccionId), { comprobante_url: comprobanteUrl })
+  // fecha_comprobante = día en que el alumno envió el pago; al aprobar, el
+  // ingreso se registra con esa fecha y no con la del clic de aprobación.
+  await updateDoc(doc(db, 'transacciones', transaccionId), {
+    comprobante_url: comprobanteUrl,
+    fecha_comprobante: Date.now(),
+  })
 
   // Aviso para el grupo admin — no sabemos sus uid desde el cliente, por
   // eso va con paraRol en vez de destinatarioId (ver firestore.rules).
