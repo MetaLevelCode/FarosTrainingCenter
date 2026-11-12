@@ -47,12 +47,23 @@ function Reveal({ children, delay = 0 }: { children: React.ReactNode; delay?: nu
 
 type FiltroRol = 'todos' | 'estudiante' | 'profesor' | 'suspendidos'
 
+// Los datos vienen de Firestore (incluye usuarios importados): cualquier campo
+// puede faltar o tener otro tipo (p. ej. cédula numérica). Nunca asumir string.
+function txt(v: unknown): string {
+  return v == null ? '' : String(v)
+}
+
+// Minúsculas y sin tildes, para que "jose" encuentre "José".
+function normalizar(v: unknown): string {
+  return txt(v).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+}
+
 function ini(u: Usuario) {
-  return `${u.nombres.charAt(0)}${u.apellidos.charAt(0)}`.toUpperCase()
+  return `${txt(u.nombres).charAt(0)}${txt(u.apellidos).charAt(0)}`.toUpperCase() || '?'
 }
 
 function nombreCompleto(u: Usuario) {
-  return `${u.nombres} ${u.apellidos}`
+  return `${txt(u.nombres)} ${txt(u.apellidos)}`.trim()
 }
 
 export default function UsuariosPage() {
@@ -96,14 +107,16 @@ export default function UsuariosPage() {
   }, [])
 
   const visibles = useMemo(() => {
-    const q = busqueda.trim().toLowerCase()
+    const q = normalizar(busqueda.trim())
     return usuarios.filter((u) => {
       let okRol = true
       if (rol === 'todos') okRol = true
       else if (rol === 'suspendidos') okRol = u.activo === false
       else okRol = u.rol === rol
-      const nombre = nombreCompleto(u).toLowerCase()
-      const okQ = !q || nombre.includes(q) || u.cedula?.includes(q) || u.email.includes(q)
+      const okQ = !q
+        || normalizar(nombreCompleto(u)).includes(q)
+        || normalizar(u.cedula).includes(q)
+        || normalizar(u.email).includes(q)
       return okRol && okQ
     })
   }, [usuarios, rol, busqueda])
@@ -989,7 +1002,7 @@ export default function UsuariosPage() {
                         {selectedUser.eps && (
                           <div><span className="text-[var(--color-on-surface-variant)]/60 text-xs block mb-0.5">EPS</span><span className="text-white font-medium uppercase">{selectedUser.eps}</span></div>
                         )}
-                        {selectedUser.dificultades && selectedUser.dificultades.length > 0 && (
+                        {Array.isArray(selectedUser.dificultades) && selectedUser.dificultades.length > 0 && (
                           <div className="w-full">
                             <span className="text-[var(--color-on-surface-variant)]/60 text-xs block mb-1.5">Dificultades médicas</span>
                             <div className="flex flex-wrap gap-2">
