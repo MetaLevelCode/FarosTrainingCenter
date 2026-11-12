@@ -4,9 +4,13 @@
 // cambiar de dominio o de número.
 // ============================================================
 
-/** URL pública de producción, sin barra final. Base de OG, sitemap y robots. */
+/**
+ * URL pública de producción, sin barra final. Base de OG, sitemap y robots.
+ * Mientras no haya dominio propio es la URL de Firebase App Hosting; al
+ * comprar el dominio basta con definir NEXT_PUBLIC_SITE_URL (apphosting.yaml).
+ */
 export const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || 'https://farostraining.com'
+  process.env.NEXT_PUBLIC_SITE_URL || 'https://faros-app--faros-training-center.us-central1.hosted.app'
 ).replace(/\/+$/, '')
 
 /**
