@@ -259,21 +259,23 @@ export default function ClasesPage() {
                 {inicio.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {(c.plan ?? []).length > 0 ? (
-                <Badge variant="success" className="whitespace-nowrap">
-                  Plan ({(c.plan ?? []).length} {(c.plan ?? []).length === 1 ? 'paso' : 'pasos'})
-                </Badge>
-              ) : (
-                <Badge variant="danger" className="whitespace-nowrap">
-                  Sin plan
-                </Badge>
-              )}
-              <Badge variant={ESTADO_COLOR[c.estado] as any} className="whitespace-nowrap">{ESTADO_LABEL[c.estado]}</Badge>
-              <span className="material-symbols-outlined text-white/40 text-[20px] transition-transform duration-300" style={{ transform: abierta ? 'rotate(180deg)' : 'none' }}>
-                expand_more
-              </span>
-            </div>
+            <span className="material-symbols-outlined text-white/40 text-[20px] shrink-0 transition-transform duration-300" style={{ transform: abierta ? 'rotate(180deg)' : 'none' }}>
+              expand_more
+            </span>
+          </div>
+          {/* Badges en su propia fila con wrap: junto a fecha + hora no
+              caben en celular (se montaban unos sobre otros). */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(c.plan ?? []).length > 0 ? (
+              <Badge variant="success" className="whitespace-nowrap">
+                Plan ({(c.plan ?? []).length} {(c.plan ?? []).length === 1 ? 'paso' : 'pasos'})
+              </Badge>
+            ) : (
+              <Badge variant="danger" className="whitespace-nowrap">
+                Sin plan
+              </Badge>
+            )}
+            <Badge variant={ESTADO_COLOR[c.estado] as any} className="whitespace-nowrap">{ESTADO_LABEL[c.estado]}</Badge>
           </div>
           <div className="min-w-0">
             <p className="font-display font-black text-white text-sm uppercase tracking-tight truncate">{c.nombre_clase}</p>
