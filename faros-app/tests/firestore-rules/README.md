@@ -1,7 +1,8 @@
 # Pruebas de `firestore.rules`
 
 Prueban las reglas de seguridad contra el **emulador de Firestore**, con un usuario de cada rol
-(admin, profesor, estudiante, suspendido, sin perfil). Cargan el `firestore.rules` real del repo.
+(admin, profesor, estudiante con y sin Plan Virtual o con el plan vencido, suspendido, sin perfil).
+Cargan el `firestore.rules` real del repo.
 
 ```bash
 npm run test:rules
@@ -28,10 +29,11 @@ credenciales ni habla con Firebase real. Además `helpers.mjs` se niega a correr
 | Archivo | Reglas |
 |---|---|
 | `00-sanidad.test.mjs` | El emulador aplica las reglas del repo (no unas abiertas) |
+| `acceso-virtual.test.mjs` | `usuarios/{uid}.accesoVirtual`: solo lo escriben el admin y el servidor |
 | `virtual-entrenamientos.test.mjs` | Plan por día: el profesor escribe, el alumno solo marca "realizado"; consultas |
-| `virtual-tiempos.test.mjs` | Marcas: privadas vs. públicas (ranking), límites de cada campo, moderación |
-| `virtual-recursos.test.mjs` | Biblioteca: solo staff escribe, enlaces solo http(s), enlace XOR animación |
-| `aula-virtual.test.mjs` | Aula Virtual de solo lectura para alumnos + regresión de los chats `dm:` y `grupo:` |
+| `virtual-tiempos.test.mjs` | Marcas: plan vigente, nombre del perfil, fecha no futura, hora del servidor, privadas vs. públicas, moderación |
+| `virtual-recursos.test.mjs` | Biblioteca: la leen staff y alumnos con plan; solo staff escribe, enlaces solo http(s) |
+| `aula-virtual.test.mjs` | Aula Virtual de solo lectura para alumnos con plan, rol firmado real + regresión de `dm:` y `grupo:` |
 
 ## Cómo escribir una prueba nueva
 

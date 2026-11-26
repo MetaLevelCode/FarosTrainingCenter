@@ -28,6 +28,16 @@ function conId<T>(snap: { id: string; data: () => unknown }): T {
   return { ...(snap.data() as object), id: snap.id } as T
 }
 
+// creadoEn de una marca llega como Timestamp (serverTimestamp, lo exigen las
+// reglas), las marcas anteriores como número, y null si aún no confirma el servidor.
+function aTiempo(snap: { id: string; data: () => unknown }): TiempoVirtual {
+  const t = conId<Omit<TiempoVirtual, 'creadoEn'> & { creadoEn: unknown }>(snap)
+  const creadoEn = typeof t.creadoEn === 'number'
+    ? t.creadoEn
+    : (t.creadoEn as { toMillis?: () => number } | null)?.toMillis?.() ?? Date.now()
+  return { ...t, creadoEn }
+}
+
 export const repoFirestore: RepoVirtual = {
   // ── Entrenamientos ──────────────────────────────────────────
 
@@ -113,7 +123,7 @@ export const repoFirestore: RepoVirtual = {
     const { db, collection, query, where, getDocs } = await fs()
     const snap = await getDocs(query(collection(db, C_TIEMPOS), where('alumnoId', '==', alumnoId)))
     return snap.docs
-      .map((d) => conId<TiempoVirtual>(d))
+      .map(aTiempo)
       .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.creadoEn - a.creadoEn)
   },
 
@@ -125,15 +135,13 @@ export const repoFirestore: RepoVirtual = {
       where('prueba', '==', prueba),
       limit(1000),
     ))
-    return snap.docs.map((d) => conId<TiempoVirtual>(d))
+    return snap.docs.map(aTiempo)
   },
 
   async agregarTiempo(datos) {
-    const { db, collection, addDoc } = await fs()
-    const creadoEn = Date.now()
-    const nuevo = { ...datos, creadoEn }
-    const ref = await addDoc(collection(db, C_TIEMPOS), nuevo)
-    return { ...nuevo, id: ref.id }
+    const { db, collection, addDoc, serverTimestamp } = await fs()
+    const ref = await addDoc(collection(db, C_TIEMPOS), { ...datos, creadoEn: serverTimestamp() })
+    return { ...datos, creadoEn: Date.now(), id: ref.id }
   },
 
   async actualizarTiempo(id, cambios) {

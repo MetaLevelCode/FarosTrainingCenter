@@ -1,6 +1,6 @@
 // ============================================================
 // virtual_recursos/{id} — biblioteca de ejercicios
-//   · la lee cualquier usuario activo
+//   · la leen el staff y los alumnos con Plan Virtual vigente
 //   · la escribe SOLO admin/profesor, con enlaces restringidos a http(s)
 //   · un recurso es un enlace externo O una animación nativa, nunca las dos
 // ============================================================
@@ -41,6 +41,14 @@ describe('lectura', () => {
   it('un profesor lee', () => assertSucceeds(db('prof1').doc(`${COL}/r-anim`).get()))
   it('el admin lee', () => assertSucceeds(db('admin1').doc(`${COL}/r-anim`).get()))
 
+  it('un alumno sin Plan Virtual NO lee ni lista', async () => {
+    await assertFails(db('presencial').doc(`${COL}/r-enlace`).get())
+    await assertFails(db('presencial').collection(COL).get())
+  })
+  it('un alumno con el plan vencido NO lee ni lista', async () => {
+    await assertFails(db('vencido').doc(`${COL}/r-enlace`).get())
+    await assertFails(db('vencido').collection(COL).get())
+  })
   it('sin sesión NO', () => assertFails(db(null).doc(`${COL}/r-enlace`).get()))
   it('sin sesión NO lista', () => assertFails(db(null).collection(COL).get()))
   it('un alumno suspendido NO', () => assertFails(db('suspendido').doc(`${COL}/r-enlace`).get()))

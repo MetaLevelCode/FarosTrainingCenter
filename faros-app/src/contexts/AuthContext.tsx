@@ -145,6 +145,7 @@ function construirUsuario(fbUser: { uid: string; email: string | null }, data: R
     estadisticas: data.estadisticas,
     suscripcionActiva: data.suscripcionActiva ?? null,
     suscripcionesActivas: data.suscripcionesActivas ?? {},
+    accesoVirtual: data.accesoVirtual ?? null,
     activo: data.activo !== false,
   } as Usuario
 }

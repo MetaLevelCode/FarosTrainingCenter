@@ -744,12 +744,26 @@ Una interfaz `RepoVirtual` con dos implementaciones: `repo-firestore.ts` y
 - `virtual_tiempos/{id}` — marcas autodeclaradas en centésimas. `publico:true`
   las hace visibles a todos (ranking); si no, solo a su dueño. El tiempo no se
   edita: se borra y se vuelve a registrar. El staff puede borrar marcas dudosas.
+  El nombre es el de `accesoVirtual.nombre`, la fecha no puede ser futura (hora
+  de Colombia) y `creadoEn` es la hora del servidor (`serverTimestamp()`).
 - `virtual_recursos/{id}` — biblioteca: enlace externo (solo http/https, validado
   en reglas **y** al renderizar) o animación nativa. Las 3 animaciones incluidas
   viajan en el código (`recursos-incluidos.ts`), no en Firestore.
 - Chat: el privado reutiliza `dm:<profesor>:<alumno>`. El **Aula Virtual** es el
-  canal fijo `aula:virtual`: lo lee cualquier usuario activo y **solo escriben
-  admin y profesor** (regla + UI de solo lectura en `Conversacion`).
+  canal fijo `aula:virtual`: lo leen el staff y los alumnos con Plan Virtual vigente
+  y **solo escriben admin y profesor** (regla + UI de solo lectura en
+  `Conversacion`). En todos los chats `autorRol` debe ser el rol real: un profesor
+  no firma como Admin ni un alumno como Coach (el admin sí puede firmar como entrenador).
+
+**Acceso en las reglas** (corregido tras la auditoría del 2026-11-26): la pantalla
+exige el Plan Virtual, pero las reglas no pueden recorrer `suscripcionesActivas`.
+Por eso leen `usuarios/{uid}.accesoVirtual = { hasta (ms), nombre }`, que el alumno
+no puede escribir. Lo escriben `aprobarTransaccion()` y `actualizarSuscripcionAdmin()`
+(cuentas de admin) y `POST /api/virtual/acceso` (Admin SDK). `useAccesoVirtual` llama
+a esa ruta una vez cuando el plan vigente vence después de `hasta`: así se reparan los
+planes aprobados antes de que existiera el campo. Registrar o dejar pública una marca,
+leer la biblioteca y leer el Aula exigen `hasta` en el futuro; ocultar o borrar las
+marcas propias, no.
 
 **Privacidad del ranking:** las marcas nacen **privadas** (publicar es opt-in, hay
 menores entre los alumnos) y el ranking muestra solo "Carlos M.". Para cambiarlo a
@@ -780,12 +794,14 @@ navegador en modo demo de alumno virtual, profesor, admin y estudiante sin plan,
 incluido móvil a 375px (sin desbordes).
 
 **Pruebas de las reglas de Firestore** (`npm run test:rules`, carpeta
-`tests/firestore-rules/`, con README): 366 pruebas contra el emulador, con un usuario
-de cada rol (admin, profesor, estudiante, suspendido, sin perfil). Incluyen las
+`tests/firestore-rules/`, con README): 399 pruebas contra el emulador, con un usuario
+de cada rol (admin, profesor, estudiante con y sin Plan Virtual o con el plan vencido,
+suspendido, sin perfil). Incluyen las
 consultas — una regla de lectura no filtra: niega la consulta entera si no puede
 garantizar que todo lo que devolvería es legible — y regresión de los chats `dm:` y
-`grupo:` para demostrar que el Aula no abrió ni rompió nada. Pasan 366/366
-(2026-10-27). Corren con el proyecto `demo-faros`, que no puede tocar el real, y
+`grupo:` para demostrar que el Aula no abrió ni rompió nada. Pasan 399/399
+(2026-11-26; eran 366 antes de corregir los hallazgos de la auditoría, y sus 13
+sabotajes nuevos se detectaron todos). Corren con el proyecto `demo-faros`, que no puede tocar el real, y
 necesitan **Java 21+**; el lanzador `run.mjs` lo busca en el PATH, en `JAVA_HOME` y en
 las rutas habituales de instalación, así que funciona aunque la terminal sea anterior a
 instalarlo. `RULES_FILE=otras.rules npm run test:rules` prueba una variante de las reglas
@@ -825,9 +841,13 @@ por Excel (el planificador permite repetir un plan hasta 12 semanas).
 ## 7. Pendientes actuales (post-auditoría 2026-08-21)
 
 - [ ] **Zona Virtual (6.19): desplegar reglas e índices y probar con Firebase real.**
-  Las reglas ya pasan 366 pruebas en el emulador (`npm run test:rules`), pero los 2
+  Las reglas ya pasan 399 pruebas en el emulador (`npm run test:rules`), pero los 2
   índices nuevos de `virtual_entrenamientos` (que el emulador no exige) y el flujo
   completo con cuentas reales (alumno virtual, profesor y admin) siguen sin probarse.
+  Desplegar el código antes o junto con las reglas: los alumnos con un Plan Virtual
+  aprobado antes del 2026-11-26 reciben `accesoVirtual` vía `POST /api/virtual/acceso`
+  al entrar a `/virtual`; con las reglas nuevas y el código viejo quedarían sin
+  biblioteca, Aula ni marcas.
   Desplegar primero en un proyecto de pruebas: `firebase deploy --only
   firestore:rules,firestore:indexes --project <proyecto-de-pruebas>`. **Ojo:**
   `.firebaserc` apunta por defecto a PRODUCCIÓN (`faros-training-center`); sin

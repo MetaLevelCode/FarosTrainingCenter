@@ -8,6 +8,7 @@
 
 import { listaSuscripciones, type SuscripcionActiva, type Usuario } from '@/lib/types'
 import { parseVencimiento } from '@/lib/matricula'
+import { abreviarNombre } from './tiempos'
 
 type ConPlanes = Pick<Usuario, 'suscripcionesActivas' | 'suscripcionActiva'>
 
@@ -29,6 +30,24 @@ export function suscripcionVirtualActiva(
 export function estadoAccesoVirtual(u: ConPlanes | null | undefined, ahora = Date.now()): EstadoAccesoVirtual {
   if (suscripcionVirtualActiva(u, ahora)) return 'activo'
   return listaSuscripciones(u).some((s) => s.tipo === 'virtual') ? 'vencido' : 'sin_plan'
+}
+
+/**
+ * usuarios/{uid}.accesoVirtual: lo que firestore.rules necesita y no puede
+ * sacar de suscripcionesActivas (no recorre mapas). `hasta` es el vencimiento
+ * más lejano de los planes virtuales activos; `nombre`, el que sale en el
+ * ranking. Lo escriben aprobarTransaccion(), actualizarSuscripcionAdmin() y
+ * POST /api/virtual/acceso; el alumno no puede tocarlo.
+ */
+export function calcularAccesoVirtual(
+  u: ConPlanes & Partial<Pick<Usuario, 'nombres' | 'apellidos'>>,
+): NonNullable<Usuario['accesoVirtual']> | null {
+  const hasta = Math.max(0, ...listaSuscripciones(u)
+    .filter((s) => s.tipo === 'virtual' && s.estado === 'activa')
+    .map(vencimientoMs))
+  if (hasta === 0) return null
+  // String(): el perfil lo edita su dueño sin validar tipos; esto corre dentro de la aprobación.
+  return { hasta, nombre: abreviarNombre(String(u.nombres ?? ''), String(u.apellidos ?? '')).slice(0, 60) }
 }
 
 /**

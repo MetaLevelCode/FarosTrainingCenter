@@ -38,7 +38,9 @@ function Tiempos() {
 
   async function guardar(datos: DatosMarca) {
     if (!user) return
-    await agregar({ alumnoId: user.uid, nombreAlumno: abreviarNombre(user.nombres, user.apellidos), ...datos })
+    // Las reglas exigen el nombre guardado en accesoVirtual; abreviarNombre solo sirve en modo demo.
+    const nombreAlumno = user.accesoVirtual?.nombre ?? abreviarNombre(user.nombres, user.apellidos)
+    await agregar({ alumnoId: user.uid, nombreAlumno, ...datos })
   }
 
   return (

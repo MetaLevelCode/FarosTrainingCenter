@@ -1,8 +1,10 @@
 // ============================================================
 // Aula Virtual: canal fijo `mensajes/aula:virtual/items`
-//   · LECTURA: cualquier usuario activo
+//   · LECTURA: el staff y los alumnos con Plan Virtual vigente
 //   · ESCRITURA: solo admin y profesor — el alumno queda en solo lectura,
 //     aunque falsifique el rol con el que firma el mensaje
+//   · en TODOS los canales el rol firmado (autorRol) es el real: un profesor
+//     no sale como Admin ni un alumno como Coach
 // + pruebas de REGRESIÓN de los canales que ya existían (dm: y grupo:), para
 //   demostrar que agregar el Aula no abrió ni rompió nada.
 // ============================================================
@@ -40,7 +42,9 @@ describe('Aula Virtual · lectura', () => {
     const snap = await assertSucceeds(db('alum1').collection(AULA).orderBy('ts').get())
     assert.equal(snap.size, 1)
   })
-  it('cualquier alumno activo, aunque no tenga nada que ver con el aviso', () => assertSucceeds(db('alum2').collection(AULA).get()))
+  it('cualquier alumno con Plan Virtual, aunque no tenga nada que ver con el aviso', () => assertSucceeds(db('alum2').collection(AULA).get()))
+  it('un alumno sin Plan Virtual NO', () => assertFails(db('presencial').collection(AULA).get()))
+  it('un alumno con el plan vencido NO', () => assertFails(db('vencido').collection(AULA).get()))
   it('un profesor lee', () => assertSucceeds(db('prof2').collection(AULA).get()))
   it('el admin lee', () => assertSucceeds(db('admin1').collection(AULA).get()))
 
@@ -60,10 +64,8 @@ describe('Aula Virtual · lectura', () => {
 describe('Aula Virtual · escritura', () => {
   it('un profesor publica un aviso', () => assertSucceeds(db('prof1').collection(AULA).add(mensaje())))
   it('un profesor publica con foto', () => assertSucceeds(db('prof1').collection(AULA).add(mensaje({ autorFoto: 'https://ejemplo.co/foto.jpg' }))))
-  it('un profesor puede firmar como admin o como entrenador', async () => {
-    await assertSucceeds(db('prof1').collection(AULA).add(mensaje({ autorRol: 'admin' })))
-    await assertSucceeds(db('prof1').collection(AULA).add(mensaje({ autorRol: 'entrenador' })))
-  })
+  it('un profesor firma como entrenador', () => assertSucceeds(db('prof1').collection(AULA).add(mensaje({ autorRol: 'entrenador' }))))
+  it('un profesor NO firma como admin', () => assertFails(db('prof1').collection(AULA).add(mensaje({ autorRol: 'admin' }))))
   it('el admin publica como admin', () => assertSucceeds(db('admin1').collection(AULA).add(mensaje({ autorId: 'admin1', autorNombre: 'Luis', autorRol: 'admin' }))))
   it('el admin publica como entrenador', () => assertSucceeds(db('admin1').collection(AULA).add(mensaje({ autorId: 'admin1', autorRol: 'entrenador' }))))
   it('acepta un texto de exactamente 2000 caracteres', () => assertSucceeds(db('prof1').collection(AULA).add(mensaje({ texto: repetir('t', 2000) }))))
@@ -128,6 +130,16 @@ describe('regresión · chat privado (dm:)', () => {
   it('otro profesor NO lee', () => assertFails(db('prof2').collection(DM).get()))
   it('otro profesor NO escribe', () => assertFails(db('prof2').collection(DM).add(mensaje({ autorId: 'prof2' }))))
   it('el alumno NO escribe a nombre del profesor', () => assertFails(db('alum1').collection(DM).add(mensaje({ autorId: 'prof1' }))))
+  it('el alumno NO firma como entrenador ni como admin', async () => {
+    await assertFails(db('alum1').collection(DM).add(delAlumno({ autorRol: 'entrenador' })))
+    await assertFails(db('alum1').collection(DM).add(delAlumno({ autorRol: 'admin' })))
+  })
+  it('el profesor NO firma como admin ni como alumno', async () => {
+    await assertFails(db('prof1').collection(DM).add(mensaje({ autorRol: 'admin' })))
+    await assertFails(db('prof1').collection(DM).add(mensaje({ autorRol: 'alumno' })))
+  })
+  it('el admin también puede firmar como entrenador (el portal lo hace)', () =>
+    assertSucceeds(db('admin1').collection(DM).add(mensaje({ autorId: 'admin1', autorRol: 'entrenador' }))))
   it('sin sesión NO', () => assertFails(db(null).collection(DM).get()))
   it('nadie edita ni borra (solo admin)', async () => {
     await assertFails(db('alum1').doc(`${DM}/d1`).delete())
@@ -150,6 +162,10 @@ describe('regresión · muro de grupo (grupo:)', () => {
   it('un alumno que NO es participante NO lee ni escribe', async () => {
     await assertFails(db('alum2').collection(GRUPO).get())
     await assertFails(db('alum2').collection(GRUPO).add(delAlumno({ autorId: 'alum2' })))
+  })
+  it('un participante NO firma como entrenador ni como admin', async () => {
+    await assertFails(db('alum1').collection(GRUPO).add(delAlumno({ autorRol: 'entrenador' })))
+    await assertFails(db('alum1').collection(GRUPO).add(delAlumno({ autorRol: 'admin' })))
   })
   it('un profesor que no está en la lista de participantes NO entra', () => assertFails(db('prof1').collection(GRUPO).get()))
   it('el admin entra', () => assertSucceeds(db('admin1').collection(GRUPO).get()))

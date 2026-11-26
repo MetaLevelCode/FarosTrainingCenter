@@ -227,6 +227,21 @@ export async function actualizarSuscripcionAdmin(params: {
       }
     }
 
+    // Zona Virtual: extender, acortar o vencer un plan cambia lo que dejan
+    // hacer las reglas (usuarios/{uid}.accesoVirtual).
+    const { calcularAccesoVirtual } = await import('./virtual/acceso')
+    const entradaFinal = entryExistente
+      ? { ...entryExistente, fechaVencimiento, estado: nuevoEstado }
+      : updateUserPayload[`suscripcionesActivas.${suscripcionId}`]
+    const acceso = calcularAccesoVirtual({
+      ...userData,
+      suscripcionesActivas: { ...userData.suscripcionesActivas, ...(entradaFinal && { [suscripcionId]: entradaFinal }) },
+    })
+    const accesoPrevio = userData.accesoVirtual ?? null
+    if (acceso?.hasta !== accesoPrevio?.hasta || acceso?.nombre !== accesoPrevio?.nombre) {
+      updateUserPayload.accesoVirtual = acceso
+    }
+
     if (Object.keys(updateUserPayload).length > 0) {
       batch.update(userRef, updateUserPayload)
     }
@@ -286,6 +301,7 @@ export async function aprobarTransaccion(
     getFirebase(), import('firebase/firestore'),
   ])
   const { sesionesDelPlan, duracionDiasDelPlan, resumenPlan, PERSONALES } = await import('./planes')
+  const { calcularAccesoVirtual } = await import('./virtual/acceso')
 
   let selAprobada: import('./planes').SeleccionPlan | undefined
   let usuarioIdAprobado = ''
@@ -333,6 +349,11 @@ export async function aprobarTransaccion(
         nombreProfesorVirtual = `${p.nombres ?? ''} ${p.apellidos ?? ''}`.trim()
       }
     }
+    // Plan Virtual: firestore.rules lee usuarios/{uid}.accesoVirtual, que se
+    // recalcula abajo con este plan incluido (necesita el perfil actual).
+    const alumnoVirtual = sel.tipo === 'virtual'
+      ? (await tx.get(doc(db, 'usuarios', t.usuarioId))).data() ?? {}
+      : null
 
     // Modalidades personales "por persona" (pareja/familia/reducido) y
     // Vacaciones comparten un grupo con código — ver
@@ -484,6 +505,12 @@ export async function aprobarTransaccion(
     tx.update(doc(db, 'usuarios', t.usuarioId), {
       suscripcionActiva: entradaSuscripcion,
       [`suscripcionesActivas.${suscRef.id}`]: entradaSuscripcion,
+      ...(alumnoVirtual && {
+        accesoVirtual: calcularAccesoVirtual({
+          ...alumnoVirtual,
+          suscripcionesActivas: { ...alumnoVirtual.suscripcionesActivas, [suscRef.id]: entradaSuscripcion },
+        }),
+      }),
     })
 
     // 4. Crear movimiento de ingreso

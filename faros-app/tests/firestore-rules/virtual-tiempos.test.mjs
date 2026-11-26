@@ -2,19 +2,30 @@
 // virtual_tiempos/{id} — marcas personales autodeclaradas
 //   · `publico:true` las hace visibles para todos (ranking); si no, solo su dueño
 //   · el alumno crea las suyas, cambia SOLO publico/nota y las borra
+//   · registrar o dejar pública una marca exige Plan Virtual vigente
+//   · el nombre es el de su perfil (accesoVirtual.nombre), la fecha no es
+//     futura y la hora de registro la pone el servidor
 //   · el tiempo y la prueba no se editan (una marca no "mejora" en silencio)
 //   · el staff puede borrar marcas dudosas (moderación)
 // ============================================================
 
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, it } from 'node:test'
+import firebase from 'firebase/compat/app'
+import 'firebase/compat/firestore'
 import { assertFails, assertSucceeds, como, crearEntorno, reiniciar, repetir, sin } from './helpers.mjs'
 
 const COL = 'virtual_tiempos'
 
+/** serverTimestamp(): lo que manda la app y lo único que aceptan las reglas en creadoEn. */
+const horaServidor = () => firebase.firestore.FieldValue.serverTimestamp()
+
+/** 'yyyy-MM-dd' en Colombia (UTC-5) desplazado `dias` desde hoy. */
+const diaColombia = (dias) => new Date(Date.now() - 5 * 3_600_000 + dias * 86_400_000).toISOString().slice(0, 10)
+
 const marca = (sobre = {}) => ({
   alumnoId: 'alum1', nombreAlumno: 'Mateo V.', prueba: 'libre-50', tiempoCs: 3245, fecha: '2026-10-20',
-  publico: true, nota: null, creadoEn: 1000, ...sobre,
+  publico: true, nota: null, creadoEn: horaServidor(), ...sobre,
 })
 
 // Las 20 pruebas del catálogo (src/lib/virtual/pruebas.ts): reglas y código deben coincidir.
@@ -106,7 +117,8 @@ const VALIDAS = [
   ['nota de exactamente 280 caracteres', marca({ nota: repetir('n', 280) })],
   ['el tiempo mínimo (1500 cs = 15 s)', marca({ tiempoCs: 1500 })],
   ['el tiempo máximo (4320000 cs = 12 h)', marca({ prueba: 'libre_larga-5000', tiempoCs: 4320000 })],
-  ['nombre de exactamente 60 caracteres', marca({ nombreAlumno: repetir('a', 60) })],
+  ['una marca de hoy (en Colombia)', marca({ fecha: diaColombia(0) })],
+  ['una fecha con ceros a la izquierda (5 de enero)', marca({ fecha: '2026-01-05' })],
   ...PRUEBAS.map((p) => [`la prueba ${p}`, marca({ prueba: p })]),
 ]
 
@@ -134,6 +146,12 @@ const INVALIDAS = [
   ['nota que no es texto', marca({ nota: 5 })],
   ['nombre de 61 caracteres', marca({ nombreAlumno: repetir('a', 61) })],
   ['nombre que no es texto', marca({ nombreAlumno: 7 })],
+  ['un nombre distinto al de su perfil', marca({ nombreAlumno: 'Mateo Vargas' })],
+  ['el nombre de otro alumno', marca({ nombreAlumno: 'Camila R.' })],
+  ['una marca de mañana (en Colombia)', marca({ fecha: diaColombia(1) })],
+  ['una fecha muy en el futuro', marca({ fecha: '2099-01-01' })],
+  ['creadoEn puesto por el navegador', marca({ creadoEn: Date.now() })],
+  ['creadoEn con otra hora', marca({ creadoEn: firebase.firestore.Timestamp.fromMillis(Date.now() - 60_000) })],
   ['un campo de más', marca({ extra: 'x' })],
   ['falta la clave nota', sin(marca(), 'nota')],
   ['falta la clave publico', sin(marca(), 'publico')],
@@ -150,9 +168,15 @@ describe('creación', () => {
     it(`rechaza ${nombre}`, () => assertFails(db('alum1').collection(COL).add(datos)))
   }
 
+  it('cada alumno firma con el nombre de su propio perfil', () =>
+    assertSucceeds(db('alum2').collection(COL).add(marca({ alumnoId: 'alum2', nombreAlumno: 'Camila R.' }))))
+  it('rechaza a un alumno sin Plan Virtual', () => assertFails(db('presencial').collection(COL).add(marca({ alumnoId: 'presencial' }))))
+  it('rechaza a un alumno con el plan vencido', () =>
+    assertFails(db('vencido').collection(COL).add(marca({ alumnoId: 'vencido', nombreAlumno: 'Vera V.' }))))
   it('rechaza a un profesor (las marcas son de los alumnos)', () => assertFails(db('prof1').collection(COL).add(marca({ alumnoId: 'prof1' }))))
   it('rechaza al admin', () => assertFails(db('admin1').collection(COL).add(marca({ alumnoId: 'admin1' }))))
-  it('rechaza a un alumno suspendido', () => assertFails(db('suspendido').collection(COL).add(marca({ alumnoId: 'suspendido' }))))
+  it('rechaza a un alumno suspendido', () =>
+    assertFails(db('suspendido').collection(COL).add(marca({ alumnoId: 'suspendido', nombreAlumno: 'Sara S.' }))))
   it('rechaza sin sesión', () => assertFails(db(null).collection(COL).add(marca())))
 })
 
@@ -179,6 +203,18 @@ describe('actualización por el dueño', () => {
   it('NO acepta una nota de 281 caracteres', () => assertFails(db('alum1').doc(ruta).update({ nota: repetir('n', 281) })))
   it('NO acepta una nota que no sea texto', () => assertFails(db('alum1').doc(ruta).update({ nota: 5 })))
   it('no mezcla un cambio permitido con uno prohibido', () => assertFails(db('alum1').doc(ruta).update({ publico: false, tiempoCs: 2000 })))
+})
+
+describe('actualización sin Plan Virtual vigente', () => {
+  beforeEach(() => reiniciar(entorno, async (d) => {
+    await d.doc(`${COL}/v-pub`).set(marca({ alumnoId: 'vencido', nombreAlumno: 'Vera V.' }))
+    await d.doc(`${COL}/v-priv`).set(marca({ alumnoId: 'vencido', nombreAlumno: 'Vera V.', publico: false }))
+  }))
+  it('oculta su marca pública', () => assertSucceeds(db('vencido').doc(`${COL}/v-pub`).update({ publico: false })))
+  it('edita la nota de una privada', () => assertSucceeds(db('vencido').doc(`${COL}/v-priv`).update({ nota: 'Solo para mí' })))
+  it('borra las suyas', () => assertSucceeds(db('vencido').doc(`${COL}/v-pub`).delete()))
+  it('NO publica una privada', () => assertFails(db('vencido').doc(`${COL}/v-priv`).update({ publico: true })))
+  it('NO cambia la nota de una pública (la verían todos)', () => assertFails(db('vencido').doc(`${COL}/v-pub`).update({ nota: 'Nueva' })))
 })
 
 describe('actualización por otros', () => {

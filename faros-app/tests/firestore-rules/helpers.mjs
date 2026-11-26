@@ -9,8 +9,10 @@
 // Usuarios de prueba (todos existen en `usuarios/{uid}`, salvo `sinPerfil`):
 //   admin1                  admin
 //   prof1, prof2            profesores
-//   alum1, alum2            estudiantes
-//   suspendido              estudiante con activo:false
+//   alum1, alum2            estudiantes con Plan Virtual vigente ("Mateo V.", "Camila R.")
+//   presencial              estudiante SIN Plan Virtual
+//   vencido                 estudiante con el Plan Virtual vencido ("Vera V.")
+//   suspendido              estudiante con activo:false (y plan vigente: lo que falla es la suspensión)
 //   profSuspendido          profesor con activo:false
 //   sinPerfil               autenticado pero SIN documento en usuarios
 // ============================================================
@@ -40,13 +42,18 @@ export const PROYECTO = 'demo-faros'
  */
 const ARCHIVO_REGLAS = process.env.RULES_FILE ? resolve(process.env.RULES_FILE) : resolve(RAIZ, 'firestore.rules')
 
+/** usuarios/{uid}.accesoVirtual, como lo escribe el admin al aprobar el plan (días < 0 = vencido). */
+export const accesoVirtual = (nombre, dias = 30) => ({ hasta: Date.now() + dias * 86_400_000, nombre })
+
 export const USUARIOS = {
   admin1: { rol: 'admin' },
   prof1: { rol: 'profesor' },
   prof2: { rol: 'profesor' },
-  alum1: { rol: 'estudiante' },
-  alum2: { rol: 'estudiante' },
-  suspendido: { rol: 'estudiante', activo: false },
+  alum1: { rol: 'estudiante', accesoVirtual: accesoVirtual('Mateo V.') },
+  alum2: { rol: 'estudiante', accesoVirtual: accesoVirtual('Camila R.') },
+  presencial: { rol: 'estudiante' },
+  vencido: { rol: 'estudiante', accesoVirtual: accesoVirtual('Vera V.', -1) },
+  suspendido: { rol: 'estudiante', activo: false, accesoVirtual: accesoVirtual('Sara S.') },
   profSuspendido: { rol: 'profesor', activo: false },
 }
 
