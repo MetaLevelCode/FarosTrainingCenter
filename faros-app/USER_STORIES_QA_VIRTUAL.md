@@ -98,8 +98,11 @@ Hace falta para lo que depende de datos reales: comprar y aprobar un plan, venci
 roles de verdad, Storage. Es un **segundo proyecto de Firebase**, separado de producción.
 
 1. En [Firebase Console](https://console.firebase.google.com) crea un proyecto nuevo
-   (ej. `faros-pruebas`). Activa **Authentication** (correo/contraseña), **Firestore** y
-   **Storage**.
+   (ej. `faros-pruebas`). Activa **Authentication** (correo/contraseña) y **Firestore**.
+   **Storage es opcional:** en proyectos nuevos exige el plan Blaze (con tarjeta) y la cuenta
+   de facturación puede haber llegado a su máximo de proyectos vinculados. **Sin Storage todo
+   funciona salvo subir archivos**: el comprobante de pago y la foto de perfil. El demo actual
+   (`faros-demo-30d17`) está así. La compra se recorre igual hasta la aprobación (ver ZV1).
 2. Usa la **misma copia limpia** del nivel 1 (`../faros-qa/faros-app`) y crea ahí su propio
    `.env.local` con las credenciales del proyecto de pruebas (las `NEXT_PUBLIC_FIREBASE_*` y,
    para las rutas del servidor, su `FIREBASE_SERVICE_ACCOUNT_KEY`). **Nunca copies el
@@ -119,7 +122,7 @@ roles de verdad, Storage. Es un **segundo proyecto de Firebase**, separado de pr
    Después publica reglas e índices **solo** en el proyecto de pruebas:
    ```bash
    firebase deploy --only firestore:rules,firestore:indexes --project faros-pruebas
-   firebase deploy --only storage --project faros-pruebas   # cuando Storage esté activado
+   firebase deploy --only storage --project faros-pruebas   # solo si activaste Storage
    ```
 4. Arranca (`npm run dev -- -p 3100`) y **verifica antes de empezar** que apunta al de
    pruebas: `grep PROJECT_ID .env.local` debe decir `faros-pruebas`, y en DevTools →
@@ -192,10 +195,10 @@ ver `PLAN_MODULO_VIRTUAL.md`.
 
 | Cuenta | Cómo prepararla |
 |---|---|
-| **Alumno A** (solo virtual) | Nuevo; compra Plan Virtual con el profesor P1 y el admin aprueba (ver ZV1). No debe tener ningún plan presencial |
-| **Alumno B** (virtual + presencial) | Alumno con un plan presencial activo que además compra Plan Virtual con P1 |
-| **Alumno C** (sin plan virtual) | Alumno con o sin plan presencial, nunca compró Virtual |
-| **Alumno D** (virtual vencido) | Como A, pero el admin le pone el vencimiento en el pasado (ver ZA2) |
+| **Alumno A** (solo virtual) | `virtual-a@` — ya viene con su Plan Virtual vigente y 90 días de plan (script de datos, nivel 3). Sin script: alumno nuevo que compra el Virtual con P1 y el admin aprueba |
+| **Alumno B** (virtual + presencial) | `virtual-b@` — viene con plan presencial + Virtual. Sin script: alumno con un plan presencial activo que además compra Virtual con P1 |
+| **Alumno C** (sin plan virtual) | `sinplan-c@` — sin ningún plan; **es quien recorre la compra en ZV1** |
+| **Alumno D** (virtual vencido) | `vencido-d@` — viene vencido hace 5 días. Sin script: el admin le pone el vencimiento en el pasado (ver ZA2) |
 | **Profesor P1** | Entrenador elegido por A y B |
 | **Profesor P2** | Otro profesor SIN alumnos virtuales (para verificar aislamiento) |
 | **Admin** | Cualquier admin |
@@ -209,26 +212,42 @@ ver `PLAN_MODULO_VIRTUAL.md`.
 **Como** alumno nuevo, **quiero** comprar el Plan Virtual y entrar a la Zona
 Virtual cuando el club apruebe mi pago, **para** empezar a entrenar a distancia.
 
+Usa al **alumno C** (`sinplan-c@`): en el proyecto demo A y B ya traen su plan.
+
 Pasos:
-1. Como alumno A, `/dashboard/planes` → "Virtual" → debe pedir **solo el
+1. Como alumno C, `/dashboard/planes` → "Virtual" → debe pedir **solo el
    entrenador** (sin sede, grupo ni frecuencia) → elegir P1 (ver también E8)
 2. Resumen: el precio es el fijo mensual de `/admin/planes` (tab Tarifas) y
    dice acceso ilimitado, no un número de sesiones
-3. Solicitar y subir comprobante → `/dashboard` muestra "Pago en revisión";
-   mientras tanto, entrar a mano a `/virtual` → debe mostrar "Aún no tienes
-   Plan Virtual" (no el panel)
-4. Como admin, `/admin/finanzas` → aprobar la transacción (ver A1)
-5. Volver como alumno A (recargar o volver a entrar): `/dashboard` debe
+3. Solicitar → se crea la transacción y aparece el paso de subir comprobante.
+   **En el demo sin Storage ese paso falla o no deja subir el archivo: es esperado,
+   no es un bug** (con Storage activo, subir el comprobante y verificar que
+   `/dashboard` muestra "Pago en revisión"). Aun así, salir de ahí y entrar a mano a
+   `/virtual` → debe mostrar "Aún no tienes Plan Virtual" (no el panel)
+4. Como admin, `/admin/finanzas` → la transacción de C aparece **pendiente**
+   (sin botón de ver comprobante si no se subió) → "Aprobar" (ver A1)
+5. Volver como alumno C (recargar o volver a entrar): `/dashboard` debe
    **redirigirlo solo a `/virtual`** (su único plan vigente es el Virtual);
    el panel carga sin quedarse en un spinner infinito
-6. Como P1, `/portal/virtual` → el alumno A ya aparece con su rutina (sin
+6. Como P1, `/portal/virtual` → el alumno C ya aparece con su rutina (sin
    sesiones todavía) y `/portal/virtual/planificador` lo lista en el selector
-7. Como P2, confirmar que A **no** aparece en ninguno de los dos
+7. Como P2, confirmar que C **no** aparece en ninguno de los dos
+8. Como admin, `/admin/finanzas` → el movimiento de ingreso del plan quedó
+   registrado con el nombre del alumno y su contexto
 
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- *Recorrido previo (2026-11-30, demo sin Storage, alumno C):* los pasos 1 a 7 salieron
+  como se describe. Se aprobó sin comprobante; quedó `accesoVirtual` con el nombre "Daniela R.",
+  la rutina con Ana Torres y el movimiento "Plan Virtual — Daniela Ríos" por $120.000. Al
+  entrar, `/dashboard` redirigió a `/virtual` y el panel mostró "Hoy no tienes entrenamiento
+  asignado" y vencimiento a 30 días. Después se restableció el demo.
+- **Hallazgo abierto (posible bug, no es de la Zona Virtual):** con la transacción pendiente y
+  **sin** comprobante, `/dashboard` muestra a la vez el aviso "Falta el comprobante de pago"
+  y el panel "Solicitud en revisión — Ya recibimos tu solicitud **y tu comprobante** de
+  pago". Se contradicen. Verificar si pasa igual en los planes presenciales (E1) y con un
+  comprobante realmente subido (en ese caso solo debería verse el segundo).
 
 ---
 
