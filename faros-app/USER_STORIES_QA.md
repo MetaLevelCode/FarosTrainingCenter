@@ -15,6 +15,11 @@ los 5 tipos de plan, mensajería, plan virtual, racha, clases personalizadas,
 PWA, y cada pantalla de los 3 roles. Si agregas una función nueva, agrégale
 su historia acá antes de darla por terminada.
 
+**Actualización 2026-11-30:** se agregaron las historias de la **Zona Virtual**
+(ZV1–ZV9 alumno, ZP1–ZP3 profesor, ZA1–ZA2 admin, ZS1–ZS2 transversales), la
+regresión de la fusión (ZR1) y las funciones nuevas RMs (N1–N2) y disponibilidad
+de profesores (N3). Están al final, antes del resumen de bugs.
+
 ---
 
 ## Visitante (sin cuenta)
@@ -861,6 +866,558 @@ Pasos:
    `CuentaSuspendida`); reactivarla
 4. Confirmar que NO hay ningún control de rol/suspensión sobre una cuenta de
    admin (ni la propia ni otra) — no deben aparecer botones ahí
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+## Zona Virtual (módulo nuevo)
+
+**Qué es:** área aparte (`/virtual/*` para el alumno, `/portal/virtual/*` para
+el staff) para quien entrena a distancia con un entrenador. NO es un rol nuevo:
+es un estudiante con una suscripción `tipo:'virtual'` vigente. Convive con el
+Plan Virtual de videos de siempre (`/dashboard/virtual`, `/portal/virtual`),
+que aparece como "Rutina en video" dentro de la zona. Se integró a
+`frontend-nextjs` el 2026-11-30; **nunca se ha probado con cuentas reales** —
+ver `PLAN_MODULO_VIRTUAL.md`.
+
+**Cuentas que hacen falta para recorrerla** (crearlas antes de empezar):
+
+| Cuenta | Cómo prepararla |
+|---|---|
+| **Alumno A** (solo virtual) | Nuevo; compra Plan Virtual con el profesor P1 y el admin aprueba (ver ZV1). No debe tener ningún plan presencial |
+| **Alumno B** (virtual + presencial) | Alumno con un plan presencial activo que además compra Plan Virtual con P1 |
+| **Alumno C** (sin plan virtual) | Alumno con o sin plan presencial, nunca compró Virtual |
+| **Alumno D** (virtual vencido) | Como A, pero el admin le pone el vencimiento en el pasado (ver ZA2) |
+| **Profesor P1** | Entrenador elegido por A y B |
+| **Profesor P2** | Otro profesor SIN alumnos virtuales (para verificar aislamiento) |
+| **Admin** | Cualquier admin |
+
+*Modo demo (solo desarrollo, sin credenciales de Firebase):* existe el usuario
+`virtual@faros.com` (botón "Virtual" en `/login`, contraseña en `AuthContext`)
+con un Plan Virtual de 12 días y de entrenador al profesor demo. Sirve para ver
+las pantallas, **no** prueba las reglas de Firestore ni el flujo de aprobación.
+
+### Alumno virtual
+
+### ZV1 — Compra, aprobación y acceso a la zona
+**Como** alumno nuevo, **quiero** comprar el Plan Virtual y entrar a la Zona
+Virtual cuando el club apruebe mi pago, **para** empezar a entrenar a distancia.
+
+Pasos:
+1. Como alumno A, `/dashboard/planes` → "Virtual" → debe pedir **solo el
+   entrenador** (sin sede, grupo ni frecuencia) → elegir P1 (ver también E8)
+2. Resumen: el precio es el fijo mensual de `/admin/planes` (tab Tarifas) y
+   dice acceso ilimitado, no un número de sesiones
+3. Solicitar y subir comprobante → `/dashboard` muestra "Pago en revisión";
+   mientras tanto, entrar a mano a `/virtual` → debe mostrar "Aún no tienes
+   Plan Virtual" (no el panel)
+4. Como admin, `/admin/finanzas` → aprobar la transacción (ver A1)
+5. Volver como alumno A (recargar o volver a entrar): `/dashboard` debe
+   **redirigirlo solo a `/virtual`** (su único plan vigente es el Virtual);
+   el panel carga sin quedarse en un spinner infinito
+6. Como P1, `/portal/virtual` → el alumno A ya aparece con su rutina (sin
+   sesiones todavía) y `/portal/virtual/planificador` lo lista en el selector
+7. Como P2, confirmar que A **no** aparece en ninguno de los dos
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV2 — Entrar sin Plan Virtual o con el plan vencido
+**Como** alumno sin plan o con plan vencido, **quiero** que la app me explique
+qué pasó y cómo activarlo, **para** no ver pantallas rotas ni datos ajenos.
+
+Pasos:
+1. Como alumno C, abrir a mano `/virtual`, `/virtual/tiempos`,
+   `/virtual/ranking`, `/virtual/biblioteca` y `/virtual/mensajes` → todas
+   deben mostrar "Aún no tienes Plan Virtual" con el botón "Ver planes"
+   (`/dashboard/planes`), sin cargar datos de la zona
+2. Como alumno D (vencido), las mismas rutas → "Tu Plan Virtual venció" con
+   botón "Renovar plan"
+3. Alumno C con plan presencial: su menú sigue siendo el presencial de
+   siempre (sin "Zona Virtual") y su `/dashboard` NO se redirige
+4. Sin sesión: abrir `/virtual` → debe mandar a `/login?next=/virtual` y,
+   tras entrar, volver ahí
+5. Entrar a `/virtual` como profesor o admin → no debe mostrarles la pantalla
+   de alumno (ver ZP1/ZA1 para su entrada)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV3 — Navegación: menú de la zona vs menú presencial
+**Como** alumno virtual, **quiero** moverme por mi zona con un menú propio y
+volver a lo presencial si lo tengo, **para** no perderme entre dos mundos.
+
+Pasos:
+1. Alumno A en `/virtual`: el menú debe ser el de la zona (Panel, Mis
+   tiempos, Ranking, Biblioteca, Mensajes, Rutina en video, Perfil) y el
+   logo debe llevar a `/virtual`
+2. "Rutina en video" → `/dashboard/virtual` y el menú **no** debe cambiar
+   al presencial (sigue siendo el de la zona)
+3. Alumno B en `/dashboard`: el menú es el presencial **con** un "Zona Virtual"
+   justo después de "Dashboard"; al entrar a `/virtual` cambia al menú de la
+   zona; y su `/dashboard` NO lo redirige (tiene plan presencial vigente)
+4. Cada ítem del menú resalta cuando estás en esa pantalla
+5. Con el plan de A a punto de vencer, ir a Panel → tarjeta del plan debe
+   avisar "Queda N días" / "Vence pronto" / "Vence hoy" y mostrar "Renovar plan"
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV4 — Panel: plan de hoy y progreso
+**Como** alumno virtual, **quiero** ver qué me toca hoy y marcarlo cuando lo
+termine, **para** llevar mi cumplimiento.
+
+Pasos (requiere que P1 ya haya cargado días — ver ZP1):
+1. `/virtual` → "Hola, <nombre>"; el plan de hoy muestra título, nivel de
+   carga, series (una por línea), duración, distancia, lugar y el enlace
+   (sala en vivo o video) si existe
+2. Día sin plan asignado → "Hoy no tienes entrenamiento asignado" y, si hay,
+   el próximo entrenamiento
+3. Día de descanso → se ve como descanso, **sin** botón de marcar
+4. Botón "Marcar como realizado" → cambia al instante; recargar y comprobar
+   que persiste; desmarcarlo y que vuelve atrás
+5. La tarjeta "Entrenamientos realizados" (progreso del ciclo de 30 días)
+   sube/baja al marcar y desmarcar
+6. Tarjeta del plan: "Vence el <fecha>" y el nombre del entrenador; con un
+   alumno sin entrenador asignado debe mostrar un texto genérico, no romper
+7. Con red cortada (modo avión) al marcar: error visible, no queda marcado
+   falsamente
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV5 — Cronograma de carga (calendario de 3 meses)
+**Como** alumno virtual, **quiero** ver mi carga de los próximos meses de un
+vistazo, **para** planear mi semana.
+
+Pasos:
+1. `/virtual` → "Cronograma de carga": 3 meses; cada día con plan tiene el
+   color de su nivel (0 Descanso, 1 Recuperación … 5 Máxima); la leyenda
+   coincide con los colores
+2. Flechas "Mes anterior / Mes siguiente" desplazan la ventana de 3 meses;
+   el chip "Hoy" vuelve al mes actual
+3. Tocar un día **con** plan → "Detalle del día" con todo el contenido y el
+   botón de marcar (si es hoy o pasado)
+4. Tocar un día **sin** plan → "Sin entrenamiento asignado" con la fecha
+5. Botón de vista tabla → mismo contenido en tabla accesible; volver al
+   calendario
+6. "Rendimiento": chips de mes cambian la gráfica "Carga del mes"; la
+   gráfica de evolución muestra tus marcas (vacía si no hay) y también tiene
+   vista tabla
+7. Navegar solo con teclado (Tab/Enter) por los días y los chips
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV6 — Mis tiempos: registrar, publicar y borrar marcas
+**Como** alumno virtual, **quiero** registrar mis marcas por prueba y decidir
+cuáles se publican, **para** seguir mi mejora y competir sano.
+
+Pasos:
+1. `/virtual/tiempos` sin marcas → "Aún no registras marcas."
+2. Registrar una marca válida (ej. Libre 50 m, `32.45`) con fecha de hoy y
+   nota opcional → aparece en su prueba; probar también `1:05.32`
+3. Validaciones (cada una debe mostrar su mensaje, sin guardar):
+   - texto no numérico → "Escribe el tiempo como 32.45 o 1:05.32…"
+   - un tiempo imposible (ej. `5.00` en 100 m) → "…más rápido que cualquier
+     récord…"
+   - un tiempo absurdo (ej. `99:00.00` en 50 m) → "…demasiado lento…"
+   - fecha futura → "La fecha no puede ser futura."
+4. Marcar una marca como **pública** y otra como **privada**; la mejor marca
+   de cada prueba se resalta ("Mejor marca")
+5. Cambiar pública↔privada y editar la nota de una marca existente
+6. Borrar una marca → debe pedir confirmación y desaparecer también del
+   ranking si era pública
+7. Alumno D (vencido): puede ocultar/borrar sus marcas, pero **no** registrar
+   nuevas ni publicar una privada (ver ZV2)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV7 — Ranking
+**Como** alumno virtual, **quiero** ver cómo voy frente a los demás en cada
+prueba, **para** motivarme.
+
+Pasos (requiere que al menos 2 alumnos con plan hayan publicado marcas):
+1. `/virtual/ranking` → elegir estilo y distancia en el selector; el podio
+   y la tabla se filtran a esa prueba
+2. Prueba sin marcas públicas → "Nadie ha publicado una marca aquí" con el
+   texto de invitación
+3. Solo aparecen marcas **públicas**, con nombre abreviado ("Carlos M."); una
+   marca privada tuya no sale, y en el contador "N atletas" no cuenta
+4. "Tu posición en <prueba>" refleja tu mejor marca pública; si publicas una
+   mejor, sube; si la ocultas, desaparece del ranking
+5. Empate de tiempos: gana quien la registró primero
+6. Alumno D (vencido) no puede ver el ranking (ver ZV2)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV8 — Biblioteca de ejercicios (vista del alumno)
+**Como** alumno virtual, **quiero** consultar videos y animaciones de
+técnica, **para** mejorar mis ejercicios.
+
+Pasos:
+1. `/virtual/biblioteca` → tarjetas con título, categoría y nivel; filtrar por
+   "Categoría" y por texto; sin resultados → "No encontramos recursos"
+2. Abrir una **animación** nativa (brazada de crol, patada de aleteo,
+   respiración bilateral) → se reproduce dentro de la app
+3. Abrir un recurso con enlace de YouTube/Vimeo → video embebido; con otra
+   URL → se abre en pestaña nueva (`noopener`), sin romper la página
+4. Confirmar que el alumno **no** ve botones de crear, editar ni borrar
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZV9 — Mensajes del alumno: chat con el entrenador y Aula Virtual
+**Como** alumno virtual, **quiero** hablar con mi entrenador y leer los avisos
+generales, **para** resolver dudas y enterarme de novedades.
+
+Pasos:
+1. `/virtual/mensajes` → lista con el **chat privado** con P1 y el **Aula
+   Virtual**; sin conversación elegida dice "Elige una conversación."
+2. Enviar un mensaje a P1 → aparece en la burbuja con tu nombre y foto; P1 lo
+   ve en `/portal/virtual/mensajes` (ver ZP3) y puede responder
+3. Abrir el Aula Virtual → se leen los avisos; en lugar del campo de texto
+   debe verse "Canal de anuncios: solo profesores y administradores pueden
+   escribir." (sin input)
+4. Cambiar entre chats → la conversación anterior no debe quedarse visible
+5. Alumno sin entrenador asignado: el chat privado no debe aparecer ni romper
+   la pantalla
+6. En móvil/PWA (iOS), el teclado no debe tapar el campo de texto (ya hubo un
+   bug así en E11)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### Profesor
+
+### ZP1 — Planificador: asignar el entrenamiento de cada día
+**Como** profesor, **quiero** asignar a cada alumno virtual su entrenamiento y
+nivel de carga por día, **para** que lo vea en su panel y calendario.
+
+Pasos:
+1. Como P1, menú "Plan Virtual" → pestaña **Planificador**: el selector
+   "Alumno" lista solo a A y B (P2 no tiene ninguno → "Aún no tienes alumnos
+   con Plan Virtual")
+2. Tocar un día del calendario → editor lateral; crear un plan: tipo
+   (Entrenamiento / Clase en vivo / Descanso), título, nivel de carga 1-5,
+   series (una por línea), duración, distancia, lugar y enlace → "Plan
+   guardado." y el día se pinta del color del nivel
+3. Validaciones (cada una con su mensaje): título vacío o >120; series >4000;
+   duración no entera o fuera de 1-600; distancia no entera; enlace que no
+   empiece por `https://`
+4. Tipo "Descanso" → el selector de nivel de carga desaparece y el día se
+   guarda con carga 0 (se pinta como descanso para el alumno, sin botón de
+   marcar); un día **futuro** tampoco se puede marcar como realizado
+5. Editar un día ya creado → conserva si el alumno ya lo había marcado
+   completado (el profesor no lo desmarca)
+6. Activar "Repetir en los próximos…" con 3 semanas → crea el mismo plan en
+   las 3 semanas siguientes ("Plan guardado y repetido en 3 semanas más");
+   probar 0 y 13 → debe rechazarlos (permitido 1-12)
+7. Borrar un día → pide confirmación y desaparece; "Día borrado."
+8. Entrar como alumno A y comprobar que cada día quedó **idéntico** a lo que
+   se cargó (plan de hoy, calendario, detalle)
+9. Como P2, forzar el `uid` de A en la URL/consola no debe permitir leer ni
+   escribir sus planes (ver ZS1)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZP2 — Biblioteca (staff): crear, editar y borrar recursos
+**Como** profesor o admin, **quiero** agregar material de apoyo, **para** que
+mis alumnos lo consulten.
+
+Pasos:
+1. `/virtual/biblioteca` como P1 → se ven los controles de crear/editar/borrar
+   (el alumno no los tiene — ZV8)
+2. Crear un recurso tipo **Enlace** (título, descripción, categoría, nivel y
+   URL de YouTube) y otro tipo **Animación** → ambos aparecen para el alumno
+3. Validaciones: título vacío o >120; descripción >1000; enlace que no
+   empiece por `https://` (también probar `javascript:alert(1)` → rechazado)
+4. Editar el enlace y borrar un recurso (con confirmación)
+5. Las 3 animaciones incluidas **no** deben ofrecer editar ni borrar
+6. Cualquier profesor/admin puede editar recursos creados por otro (la
+   biblioteca es compartida)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZP3 — Mensajes del staff: Aula Virtual y chats privados
+**Como** profesor, **quiero** publicar avisos a todos los alumnos virtuales y
+hablar con cada uno, **para** guiar al grupo y resolver dudas.
+
+Pasos:
+1. Como P1, `/portal/virtual/mensajes` → el Aula Virtual y un chat privado
+   por cada alumno asignado (A y B)
+2. Publicar un aviso en el Aula → lo ven todos los alumnos con plan vigente
+   (A, B) y **no** lo ve C ni D
+3. Responderle a A en su chat privado → A lo recibe
+4. Como admin, la misma pantalla muestra el Aula (puede publicar) pero **no**
+   los chats privados 1 a 1; sus mensajes salen con la insignia "Admin"
+5. Como alumno A, intentar escribir en el Aula → no hay campo de texto
+   (ver ZV9 y ZS1)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### Admin
+
+### ZA1 — Admin cubre la zona de cualquier profesor
+**Como** admin, **quiero** ver y planificar a cualquier alumno virtual, **para**
+cubrir a un profesor si hace falta.
+
+Pasos:
+1. Menú "Zona Virtual" → abre el Planificador; el selector lista a **todos**
+   los alumnos virtuales de cualquier profesor (A y B, y los de otros)
+2. Planificar un día de un alumno de P1 → el alumno lo ve igual que si lo
+   hubiera hecho P1, y P1 también lo ve en su planificador
+3. Editar y borrar un día creado por P1
+4. Pestañas: el admin ve Planificador, Mensajes y Biblioteca, **sin** "Rutinas
+   en video" (esas se gestionan en `/admin/planes`, ver A5)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### ZA2 — Admin extiende, acorta o vence un Plan Virtual
+**Como** admin, **quiero** ajustar el vencimiento de un Plan Virtual desde la
+ficha del usuario, **para** corregir pagos o dar prórrogas, y que el acceso
+del alumno se actualice solo.
+
+Pasos:
+1. `/admin/usuarios` → abrir al alumno A → editar su suscripción virtual:
+   cambiar fecha de vencimiento y estado
+2. **Extender** (fecha futura más lejana) → A sigue entrando y su tarjeta
+   "Vence el" muestra la nueva fecha
+3. **Vencer** (fecha pasada o estado vencida) → al recargar, A ve "Tu Plan
+   Virtual venció" (ZV2) y ya no puede registrar marcas ni leer biblioteca/Aula
+4. **Reactivar** con fecha futura → A vuelve a entrar sin pasos extra
+5. Aprobar la compra de un **segundo** Plan Virtual a un alumno que ya tiene
+   uno → el acceso queda hasta el vencimiento más lejano
+6. Plan virtual aprobado **antes** de que existiera el campo `accesoVirtual`:
+   al entrar a la zona debe repararse solo (una pantalla de carga breve,
+   luego contenido normal; sin quedarse atascado)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### Transversales
+
+### ZS1 — Seguridad: lo que las reglas deben negar aunque se salte la pantalla
+**Como** responsable del club, **quiero** que las reglas de Firestore impidan
+trampas aunque alguien use la consola, **para** que el ranking y el acceso
+sean confiables.
+
+Pasos (con DevTools como el alumno indicado; Firestore debe responder
+`permission-denied`):
+1. Alumno C o D → leer `virtual_recursos` y `mensajes/aula:virtual/items` →
+   denegado; crear una marca en `virtual_tiempos` → denegado
+2. Alumno A → escribirse a sí mismo `accesoVirtual` en su perfil (ej. con un
+   `hasta` lejano) → denegado
+3. Alumno A → crear una marca con `nombreAlumno` distinto al de su perfil,
+   con fecha de mañana, con `creadoEn` inventado o con tiempo < 15 s →
+   denegado
+4. Alumno A → editar el `tiempoCs` o la `prueba` de una marca ya publicada →
+   denegado (solo se puede cambiar `publico` y `nota`)
+5. Alumno A → editar título/contenido de un entrenamiento suyo (solo puede
+   cambiar `completado`/`completadoEn`) o leer el de otro alumno → denegado
+6. Alumno A → escribir en el Aula Virtual → denegado; escribir en un chat con
+   `autorRol:'entrenador'` → denegado (el rol debe ser el real)
+7. Profesor P2 → leer o escribir entrenamientos de un alumno que no es suyo →
+   denegado; crear un recurso con enlace `javascript:` → denegado
+8. Suite automática (en una terminal, con Java 21+): `npm run test:rules` →
+   debe pasar completa (399 pruebas al 2026-11-30)
+
+**Estado:** 🔲 Pendiente (el punto 8 ya pasa: 399/399 el 2026-11-30)
+
+**Notas / bugs:**
+-
+
+---
+
+### ZS2 — Móvil, PWA y accesibilidad de la zona
+**Como** alumno que entrena desde el celular, **quiero** que la zona se vea y
+funcione bien en pantalla chica, **para** usarla en la piscina.
+
+Pasos (celular real o emulación 375 px, y la PWA instalada):
+1. Panel, calendario de 3 meses y gráficas: sin desbordes horizontales; los
+   días son tocables con el dedo (objetivo ≥44 px)
+2. Formulario de marca y editor de entrenamiento: el teclado no tapa el
+   botón de guardar ni los errores
+3. Chat: teclado y zoom de iOS al enfocar el campo (ver E11/E14)
+4. Navegación con teclado y lector de pantalla: botones con nombre, estados de
+   carga anunciados, vistas "tabla" como alternativa a calendario y gráficas
+5. Sin conexión: el panel muestra error en vez de quedarse cargando
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### Regresión de la integración
+
+La Zona Virtual se fusionó sobre `frontend-nextjs` con conflictos en 30
+archivos (finanzas, planes, mensajería, menú, reglas…). Estas historias
+comprueban que **nada de lo anterior se rompió**.
+
+### ZR1 — Regresión tras la fusión
+**Como** equipo, **quiero** confirmar que lo que ya funcionaba sigue igual,
+**para** poder publicar con confianza.
+
+Pasos:
+1. **Finanzas** (`/admin/finanzas`): lista, filtro por mes, detalle de
+   movimiento con contexto y datos del alumno, visor de comprobante (abrir y
+   descargar), exportar a Excel
+2. **Aprobar un pago** presencial: el movimiento sale con la descripción
+   "<plan> — <alumno>", fecha del comprobante y datos del alumno (no la fecha
+   del clic de aprobación)
+3. **Renovación en un clic** (`/dashboard/planes`): alumno con plan por
+   vencer ve el botón, genera la transacción de renovación y NO puede
+   renovar uno que aún tiene días y sesiones
+4. **Subir comprobante** como alumno: queda con su fecha de comprobante
+5. **Lab 3D** (`/lab` y `/dashboard/lab`): carga con CSP (sin errores de
+   `blob:` en la consola)
+6. **Mensajería presencial** (`/dashboard/mensajes`, `/portal/mensajes`):
+   grupo y privado funcionan; el Aula Virtual **no** aparece ahí
+7. **Menú sin sesión**: en la landing, el botón "Ingresar" aparece cuando no
+   hay sesión y el logo lleva a `/`
+8. **Admin → Usuarios**: buscar por cédula numérica y sin tildes ("jose" →
+   "José"); sin errores en alumnos importados sin email
+9. **SEO**: `/robots.txt`, `/sitemap.xml` y el botón de WhatsApp del pie (solo
+   si hay número configurado)
+10. Consola del navegador: sin errores rojos en ninguna de las pantallas
+    anteriores
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### Otras funciones nuevas integradas
+
+### N1 — Alumno registra sus RMs y usa la tabla de porcentajes
+**Como** alumno, **quiero** guardar mi marca máxima por ejercicio y ver cuánto
+cargar al 70 %, 85 % o el porcentaje que pida mi entrenador, **para** no
+calcularlo a mano.
+
+Pasos:
+1. Menú "Mis RMs" → `/dashboard/rms` sin marcas: mensaje de que aún no hay
+2. Registrar un RM: ejercicio de la lista (o "Otro…" con nombre propio),
+   peso, unidad lb/kg y fecha → aparece como tarjeta con la marca vigente
+3. Validaciones: ejercicio vacío o >60; peso vacío, ≤0 o >2000; fecha vacía
+4. Abrir la tarjeta: "Cálculo rápido" con porcentaje editable (coma o punto)
+   muestra la carga en la unidad del RM y su equivalente en la otra; la
+   tabla va de 50 % a 120 % de 5 en 5, con el 100 % resaltado y redondeo a 0,5
+5. Registrar una segunda marca del mismo ejercicio (con otra fecha o unidad):
+   la vigente es la más reciente por fecha, se ve la diferencia (+/−) y
+   aparece "Evolución" y el historial
+6. Borrar una marca del historial (con confirmación) → la vigente se recalcula
+7. Un alumno no puede ver ni tocar los RMs de otro (ver N2 y las reglas)
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### N2 — Profesor y admin consultan y cargan RMs de un alumno
+**Como** profesor, **quiero** ver y registrar las marcas de mis alumnos,
+**para** prescribir cargas por porcentaje.
+
+Pasos:
+1. `/portal/alumnos` → columna "RMs" con el enlace "Ver" por alumno →
+   `/portal/alumnos/<uid>` con el nombre del alumno y "Estudiantes" para volver
+2. Cargar un RM a nombre del alumno → el alumno lo ve en `/dashboard/rms`
+3. Un uid inexistente o que no sea de un estudiante → "Estudiante no
+   encontrado"
+4. Borrar un RM del alumno desde el panel
+
+**Estado:** 🔲 Pendiente
+
+**Notas / bugs:**
+-
+
+---
+
+### N3 — Disponibilidad de profesores: franja a medias al guardar
+**Como** profesor (o admin editando a un profesor), **quiero** que "Guardar" no
+borre mi disponibilidad si dejé una franja sin agregar, **para** no perder
+horarios por un descuido.
+
+Pasos (en `/portal/perfil` y en `/admin/usuarios` → profesor → disponibilidad):
+1. Elegir día y horas pero **no** pulsar "Agregar" → aparece el aviso "Tienes
+   una franja sin agregar…"
+2. Pulsar "Guardar" → la franja se incluye y se guarda; el aviso desaparece
+3. Con una hora de inicio posterior a la de fin, o solapada con otra franja →
+   mensaje de error y **no** se guarda
+4. Sin ninguna franja y sin nada guardado antes → "Aún no hay ninguna
+   franja…" en vez de guardar vacío
+5. Con franjas ya guardadas, quitarlas todas y guardar **sí** debe permitirse
 
 **Estado:** 🔲 Pendiente
 
