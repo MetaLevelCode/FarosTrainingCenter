@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { motion } from 'motion/react'
 import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
@@ -25,6 +26,7 @@ import { faseDeSuscripcion, cuposDisponibles, parseVencimiento } from '@/lib/mat
 import { calcularRacha } from '@/lib/racha'
 import { dowColombia, fechaIsoColombia, inicioDiaColombia } from '@/lib/recurrencia'
 import { listaSuscripciones } from '@/lib/types'
+import { soloPlanVirtualVigente } from '@/lib/virtual/acceso'
 
 const EASE = [0.22, 1, 0.36, 1] as const
 
@@ -76,7 +78,14 @@ type Companero = { uid: string; nombre: string; tasa: number; pos: number; esYo:
 export default function DashboardPage() {
   const { authorized, loading } = useRoleGuard(['estudiante'])
   const { user } = useAuth()
+  const router = useRouter()
   const firstName = user?.nombres ?? 'Atleta'
+  // Con SOLO el Plan Virtual vigente no hay nada que hacer en el dashboard
+  // presencial: su casa es la Zona Virtual (ver lib/virtual/acceso).
+  const soloVirtual = soloPlanVirtualVigente(user)
+  useEffect(() => {
+    if (soloVirtual) router.replace('/virtual')
+  }, [soloVirtual, router])
   const [companeros, setCompaneros] = useState<Companero[]>([])
   const [txPendiente, setTxPendiente] = useState<Transaccion | null>(null)
   const [solicitudPersonal, setSolicitudPersonal] = useState<SolicitudPersonalizada | null>(null)
@@ -368,6 +377,13 @@ export default function DashboardPage() {
     })()
   }, [user?.uid])
 
+  if (soloVirtual) {
+    return (
+      <GuardedShell authorized={authorized} loading={loading} title="Dashboard">
+        <div className="flex justify-center py-24"><Spinner size="lg" /></div>
+      </GuardedShell>
+    )
+  }
 
   return (
     <GuardedShell authorized={authorized} loading={loading} title="Dashboard">

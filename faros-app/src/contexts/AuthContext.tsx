@@ -67,6 +67,25 @@ const MOCK_USERS: Record<string, Usuario & { password: string }> =
     },
     password: '123456',
   },
+  // Alumno 100 % virtual: su único plan vigente es el Virtual, así que al
+  // entrar lo llevan directo a /virtual (Zona Virtual). Su entrenador es el
+  // profesor demo (mock-2) — ver lib/virtual/repo-demo.ts.
+  'virtual@faros.com': {
+    uid: 'mock-5', email: 'virtual@faros.com',
+    nombres: 'Mateo', apellidos: 'Vargas',
+    cedula: '1004567890', rol: 'estudiante',
+    telefono: '+57 311 700 4412', eps: 'Sanitas', sede: 'UTP', nivel: 'Delfines',
+    estadisticas: { clasesReservadas: 0, clasesAsistidas: 0, tasaAsistencia: 0 },
+    suscripcionActiva: null,
+    suscripcionesActivas: {
+      'mock-susc-virtual': {
+        suscripcionId: 'mock-susc-virtual', planId: 'mock-plan-virtual', nombrePlan: 'Plan Virtual',
+        sesionesRestantes: 0, sesionesCompradas: 0,
+        fechaVencimiento: Date.now() + 12 * 86_400_000, estado: 'activa', tipo: 'virtual',
+      },
+    },
+    password: '123456',
+  },
   'profesor@faros.com': {
     uid: 'mock-2', email: 'profesor@faros.com',
     nombres: 'Ana', apellidos: 'Torres',
@@ -126,6 +145,7 @@ function construirUsuario(fbUser: { uid: string; email: string | null }, data: R
     estadisticas: data.estadisticas,
     suscripcionActiva: data.suscripcionActiva ?? null,
     suscripcionesActivas: data.suscripcionesActivas ?? {},
+    accesoVirtual: data.accesoVirtual ?? null,
     activo: data.activo !== false,
   } as Usuario
 }

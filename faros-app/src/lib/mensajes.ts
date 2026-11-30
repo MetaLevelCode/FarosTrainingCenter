@@ -21,9 +21,9 @@
 // estar en `participantes`). Este módulo NO escribe `participantes`.
 // ============================================================
 
-import { getFirebase } from './firebase'
+import { getFirebase, MOCK_MODE } from './firebase'
 
-export type Autor = 'alumno' | 'entrenador'
+export type Autor = 'alumno' | 'entrenador' | 'admin'
 
 export interface Mensaje {
   id: string
@@ -49,6 +49,14 @@ export async function enviarMensaje(
 ): Promise<void> {
   const limpio = texto.trim()
   if (!limpio) return
+  // Solo desarrollo sin credenciales: chat en localStorage (virtual/demo-chat.ts).
+  if (process.env.NODE_ENV !== 'production' && MOCK_MODE) {
+    const { enviarMensajeDemo } = await import('./virtual/demo-chat')
+    return enviarMensajeDemo(canalId, {
+      autorId, autorNombre, autorRol, texto: limpio, ts: Date.now(),
+      ...(autorFoto ? { autorFoto } : {}),
+    })
+  }
   const [{ db }, { collection, addDoc }] = await Promise.all([
     getFirebase(), import('firebase/firestore'),
   ])

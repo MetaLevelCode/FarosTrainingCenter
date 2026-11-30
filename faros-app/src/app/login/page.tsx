@@ -72,6 +72,7 @@ export default function LoginPage() {
   // desalinean, los atajos dejan de iniciar sesión.
   const demos = DEMO_UI ? [
     { label: 'Estudiante', email: 'estudiante@faros.com' },
+    { label: 'Virtual', email: 'virtual@faros.com' },
     { label: 'Profesor', email: 'profesor@faros.com' },
     { label: 'Admin', email: 'admin@faros.com' },
   ] : []

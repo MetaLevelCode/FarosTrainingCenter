@@ -706,10 +706,152 @@ modelos de confianza distintos, mezclarlos debilitaría el actual.
 (wizard → aprobación → profesor agrega sesiones → alumno completa)
 **no se probó con cuentas reales** — queda para la sesión de QA.
 
+### 6.19 — Zona Virtual: módulo independiente para alumnos virtuales (2026-10-27)
+
+El Plan Virtual de 6.18 es una lista de videos. Esto agrega, aparte del lado
+presencial, una **zona completa** para quien entrena a distancia: panel de
+control, registro de tiempos, ranking, biblioteca y chat.
+
+**Decisiones acordadas con el usuario antes de construir:** (1) alcance =
+los 5 módulos del alumno **más** herramientas mínimas del profesor (sin ellas
+el panel no tendría quién lo alimente); (2) el Plan Virtual de 6.18 **convive**:
+no se migra ni se reemplaza, sigue en `/dashboard/virtual` y `/portal/virtual`
+y aparece como "Rutina en video" en el menú de la zona.
+
+**"Usuario virtual" no es un rol nuevo:** es un `estudiante` con una suscripción
+`tipo:'virtual'` activa y sin vencer (`lib/virtual/acceso.ts`). Un rol aparte
+habría roto el wizard de compra (abierto a invitados) y las reglas, que ya
+distinguen admin/profesor/estudiante. Quien tiene **solo** el Virtual vigente
+es llevado de `/dashboard` a `/virtual`; sin plan (o vencido) ve una pantalla
+que lo invita a (re)activarlo, y ninguna lectura de datos se monta.
+
+**Rutas:** alumno → `/virtual` (panel), `/virtual/tiempos`, `/virtual/ranking`,
+`/virtual/biblioteca`, `/virtual/mensajes`. Staff → `/portal/virtual/planificador`
+y `/portal/virtual/mensajes` (profesor y admin; con pestañas `BarraStaff`) y la
+biblioteca (`/virtual/biblioteca`, con crear/editar/borrar para el staff). El
+admin entra por "Zona Virtual" en su menú.
+
+**Código aislado** en `src/lib/virtual/` (tipos, catálogo de pruebas, lógica
+pura, acceso, repositorios), `src/components/virtual/` y `src/hooks/useVirtual.ts`.
+Una interfaz `RepoVirtual` con dos implementaciones: `repo-firestore.ts` y
+`repo-demo.ts` (solo desarrollo sin credenciales).
+
+**Colecciones nuevas** (reglas e índices en `firestore.rules` / `firestore.indexes.json`):
+- `virtual_entrenamientos/{alumnoId}_{fecha}` — un plan por alumno y día (el id lo
+  impone la regla). El profesor/admin escribe el contenido; el alumno dueño **solo**
+  `completado`/`completadoEn` (mismo patrón que `rutinas_virtuales`). Guarda
+  `carga` 0-5, que alimenta el mapa de calor y la gráfica.
+- `virtual_tiempos/{id}` — marcas autodeclaradas en centésimas. `publico:true`
+  las hace visibles a todos (ranking); si no, solo a su dueño. El tiempo no se
+  edita: se borra y se vuelve a registrar. El staff puede borrar marcas dudosas.
+  El nombre es el de `accesoVirtual.nombre`, la fecha no puede ser futura (hora
+  de Colombia) y `creadoEn` es la hora del servidor (`serverTimestamp()`).
+- `virtual_recursos/{id}` — biblioteca: enlace externo (solo http/https, validado
+  en reglas **y** al renderizar) o animación nativa. Las 3 animaciones incluidas
+  viajan en el código (`recursos-incluidos.ts`), no en Firestore.
+- Chat: el privado reutiliza `dm:<profesor>:<alumno>`. El **Aula Virtual** es el
+  canal fijo `aula:virtual`: lo leen el staff y los alumnos con Plan Virtual vigente
+  y **solo escriben admin y profesor** (regla + UI de solo lectura en
+  `Conversacion`). En todos los chats `autorRol` debe ser el rol real: un profesor
+  no firma como Admin ni un alumno como Coach (el admin sí puede firmar como entrenador).
+
+**Acceso en las reglas** (corregido tras la auditoría del 2026-11-26): la pantalla
+exige el Plan Virtual, pero las reglas no pueden recorrer `suscripcionesActivas`.
+Por eso leen `usuarios/{uid}.accesoVirtual = { hasta (ms), nombre }`, que el alumno
+no puede escribir. Lo escriben `aprobarTransaccion()` y `actualizarSuscripcionAdmin()`
+(cuentas de admin) y `POST /api/virtual/acceso` (Admin SDK). `useAccesoVirtual` llama
+a esa ruta una vez cuando el plan vigente vence después de `hasta`: así se reparan los
+planes aprobados antes de que existiera el campo. Registrar o dejar pública una marca,
+leer la biblioteca y leer el Aula exigen `hasta` en el futuro; ocultar o borrar las
+marcas propias, no.
+
+**Privacidad del ranking:** las marcas nacen **privadas** (publicar es opt-in, hay
+menores entre los alumnos) y el ranking muestra solo "Carlos M.". Para cambiarlo a
+opt-out basta el `useState(false)` de `publico` en `FormularioTiempo.tsx`.
+
+**Gráficas:** SVG propio sin librería (como `FinanzasCharts`), siguiendo la skill
+dataviz. El mapa de calor usa una rampa de un solo tono (amarillo de marca)
+validada contra la superficie de las cards; el color nunca va solo (número,
+tooltip, leyenda y vista de tabla). La evolución por estilo son 6 pequeños
+múltiplos de una serie con escala común, no 6 líneas enredadas.
+
+**Modo demo** (sin `.env.local`): `virtual@faros.com` / `123456`, con su entrenador
+`profesor@faros.com`. El plan de entrenamiento se calcula por fecha (siempre hay
+sesión hoy); en `localStorage` solo viven los cambios (`faros-virtual-demo-v1`,
+`faros-virtual-demo-chat-v1`). Comprobado que **nada** de esto llega al bundle de
+producción (mismo criterio del literal `process.env.NODE_ENV` que `MOCK_USERS`).
+
+**Archivos existentes tocados** (cambios chicos y compatibles): `AppShell.tsx`
+(menú de la zona), `AuthContext.tsx` y `login/page.tsx` (usuario demo),
+`dashboard/page.tsx` (redirección), `ChatShell.tsx` y `Conversacion.tsx` (props
+opcionales `soloLectura`, `sinCanales`; insignia "Admin"), `mensajes.ts` y
+`useCanalMensajes.ts` (rama demo, inerte en producción), `portal/virtual/page.tsx`
+(pestañas), `firestore.rules`, `firestore.indexes.json`.
+
+**Verificado:** `tsc` limpio, `next build` 46/46 páginas, 34 pruebas de lógica pura
+(tiempos, fechas, carga, ranking, evolución, acceso, enlaces), y recorrido en
+navegador en modo demo de alumno virtual, profesor, admin y estudiante sin plan,
+incluido móvil a 375px (sin desbordes).
+
+**Pruebas de las reglas de Firestore** (`npm run test:rules`, carpeta
+`tests/firestore-rules/`, con README): 399 pruebas contra el emulador, con un usuario
+de cada rol (admin, profesor, estudiante con y sin Plan Virtual o con el plan vencido,
+suspendido, sin perfil). Incluyen las
+consultas — una regla de lectura no filtra: niega la consulta entera si no puede
+garantizar que todo lo que devolvería es legible — y regresión de los chats `dm:` y
+`grupo:` para demostrar que el Aula no abrió ni rompió nada. Pasan 399/399
+(2026-11-26; eran 366 antes de corregir los hallazgos de la auditoría, y sus 13
+sabotajes nuevos se detectaron todos). Corren con el proyecto `demo-faros`, que no puede tocar el real, y
+necesitan **Java 21+**; el lanzador `run.mjs` lo busca en el PATH, en `JAVA_HOME` y en
+las rutas habituales de instalación, así que funciona aunque la terminal sea anterior a
+instalarlo. `RULES_FILE=otras.rules npm run test:rules` prueba una variante de las reglas
+sin tocar el archivo real.
+Un 100 % en verde no prueba que las pruebas detecten algo, así que se sabotearon las
+reglas a propósito, desde copias en una carpeta temporal (el `firestore.rules` real
+quedó idéntico byte a byte): 30 variantes — un alumno que escribe en el Aula, que marca
+el día de otro o que lee marcas privadas; un profesor que edita días ajenos o marca
+"realizado"; enlaces `javascript:`; una fecha con mes 99; un chat `dm:` abierto a todos;
+los suspendidos sin perder permisos… — más 5 *demasiado estrictas* para vigilar también lo
+permitido. La suite detectó **30 de 30**, y la variante de control, sin cambios, pasó
+limpia. El script de sabotajes no se dejó en el repo (depende del texto exacto de las
+reglas): el README de `tests/firestore-rules/` explica cómo repetir uno a mano.
+Se agregaron `firebase-tools` y `@firebase/rules-unit-testing` como devDependencies
+(la librería en 4.x: la 6.x pide `firebase ^13`; el proyecto usa la 11). Efecto
+medido: +441 paquetes de desarrollo, ninguna versión ya instalada cambió, `npm ci
+--dry-run` para Linux sigue pasando y `npm audit` pasó de 10 a 15 avisos, todos de la
+cadena de `firebase-tools` y ninguno en producción.
+Al diseñar los casos apareció un bug real: `fechaIsoValida` solo revisaba dígitos y
+aceptaba `2026-99-01`, que habría tumbado la tabla del ranking de TODOS los demás
+alumnos al formatear esa fecha. Corregido en las reglas (mes 01-12, día 01-31) y en la
+tabla.
+
+**Sin verificar todavía:** (1) los 2 índices compuestos nuevos de
+`virtual_entrenamientos`: el emulador **no** los exige, solo se comprueban al
+desplegarlos o con consultas reales; (2) el flujo completo con Firebase real y
+cuentas reales.
+
+**Fuera de alcance v1 (anotado a propósito):** sin notificación al publicar en el
+Aula; el ranking no separa piscina de 25 m y de 50 m; las marcas son
+autodeclaradas (el staff solo puede borrar); el progreso virtual no alimenta la
+Racha (igual que 6.18); tope de 1000 marcas públicas por prueba; sin carga masiva
+por Excel (el planificador permite repetir un plan hasta 12 semanas).
+
 ---
 
 ## 7. Pendientes actuales (post-auditoría 2026-08-21)
 
+- [ ] **Zona Virtual (6.19): desplegar reglas e índices y probar con Firebase real.**
+  Las reglas ya pasan 399 pruebas en el emulador (`npm run test:rules`), pero los 2
+  índices nuevos de `virtual_entrenamientos` (que el emulador no exige) y el flujo
+  completo con cuentas reales (alumno virtual, profesor y admin) siguen sin probarse.
+  Desplegar el código antes o junto con las reglas: los alumnos con un Plan Virtual
+  aprobado antes del 2026-11-26 reciben `accesoVirtual` vía `POST /api/virtual/acceso`
+  al entrar a `/virtual`; con las reglas nuevas y el código viejo quedarían sin
+  biblioteca, Aula ni marcas.
+  Desplegar primero en un proyecto de pruebas: `firebase deploy --only
+  firestore:rules,firestore:indexes --project <proyecto-de-pruebas>`. **Ojo:**
+  `.firebaserc` apunta por defecto a PRODUCCIÓN (`faros-training-center`); sin
+  `--project`, ese mismo comando despliega a producción.
 - [ ] **Verificar en producción** que el commit desplegado se comporta igual que en
   las pruebas locales — todo se probó en `localhost`, no en producción.
 - [ ] **Incluir `firestore:rules,storage` en el checklist de deploy**: no se

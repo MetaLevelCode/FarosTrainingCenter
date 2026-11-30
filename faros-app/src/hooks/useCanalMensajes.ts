@@ -8,7 +8,7 @@
 // ============================================================
 
 import { useEffect, useState } from 'react'
-import { getFirebase } from '@/lib/firebase'
+import { getFirebase, MOCK_MODE } from '@/lib/firebase'
 import type { Mensaje } from '@/lib/mensajes'
 
 export function useCanalMensajes(canalId: string | null) {
@@ -26,6 +26,17 @@ export function useCanalMensajes(canalId: string | null) {
     let unsub: (() => void) | undefined
 
     setCargando(true)
+    // Solo desarrollo sin credenciales: chat demo en localStorage (virtual/demo-chat.ts).
+    if (process.env.NODE_ENV !== 'production' && MOCK_MODE) {
+      import('@/lib/virtual/demo-chat').then(({ suscribirCanalDemo }) => {
+        if (!activo) return
+        unsub = suscribirCanalDemo(canalId, (lista) => {
+          setMensajes([...lista].sort((a, b) => a.ts - b.ts))
+          setCargando(false)
+        })
+      })
+      return () => { activo = false; unsub?.() }
+    }
     Promise.all([getFirebase(), import('firebase/firestore')]).then(([{ db }, { collection, query, orderBy, onSnapshot }]) => {
       if (!activo) return
       const q = query(collection(db, 'mensajes', canalId, 'items'), orderBy('ts', 'asc'))
@@ -54,6 +65,17 @@ export function useUltimoMensaje(canalId: string | null) {
 
     let activo = true
     let unsub: (() => void) | undefined
+
+    if (process.env.NODE_ENV !== 'production' && MOCK_MODE) {
+      import('@/lib/virtual/demo-chat').then(({ suscribirCanalDemo }) => {
+        if (!activo) return
+        unsub = suscribirCanalDemo(canalId, (lista) => {
+          const ult = [...lista].sort((a, b) => a.ts - b.ts).pop()
+          setUltimo(ult ?? null)
+        })
+      })
+      return () => { activo = false; unsub?.() }
+    }
 
     Promise.all([getFirebase(), import('firebase/firestore')]).then(([{ db }, { collection, query, orderBy, limit, onSnapshot }]) => {
       if (!activo) return

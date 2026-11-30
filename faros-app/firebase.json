@@ -22,5 +22,10 @@
   "storage": {
     "rules": "storage.rules",
     "bucket": "faros-training-center.firebasestorage.app"
+  },
+  "emulators": {
+    "firestore": { "port": 8181 },
+    "ui": { "enabled": false },
+    "singleProjectMode": true
   }
 }

@@ -182,6 +182,9 @@ export interface Usuario {
   // Varios planes activos concurrentes, indexados por suscripcionId —
   // ver helpers listaSuscripciones/suscripcionPersonal/etc. arriba.
   suscripcionesActivas?: Record<string, SuscripcionActiva>
+  // Zona Virtual: lo que leen firestore.rules (hasta en ms, nombre del
+  // ranking) — ver calcularAccesoVirtual() en lib/virtual/acceso.ts.
+  accesoVirtual?: { hasta: number; nombre: string } | null
 }
 
 // Helper computado (no se guarda en Firestore)

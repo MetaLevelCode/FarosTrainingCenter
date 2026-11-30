@@ -13,6 +13,7 @@ import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
 import { Card, Spinner } from '@/components/ui'
 import { RutinaVirtualCard } from '@/components/shared/RutinaVirtualCard'
+import { BarraStaff } from '@/components/virtual/staff/BarraStaff'
 import { getRutinasProfesor } from '@/lib/firestore'
 import type { RutinaVirtual } from '@/lib/types'
 
@@ -52,6 +53,8 @@ export default function PortalVirtualPage() {
             </h2>
           </div>
         </Reveal>
+
+        <Reveal delay={0.05}><BarraStaff /></Reveal>
 
         {cargando ? (
           <div className="flex justify-center py-16"><Spinner size="lg" /></div>

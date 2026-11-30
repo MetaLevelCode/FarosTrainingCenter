@@ -19,6 +19,7 @@ function ini(nombre: string) {
 
 export function Conversacion({
   mensajes, yoId, placeholder = 'Escribe un comentario…', vacio = 'Sé el primero en comentar.', onEnviar, alto = 'max-h-[340px]', className = '',
+  soloLectura = false, avisoSoloLectura = 'Solo lectura: en este canal no puedes escribir.',
 }: {
   mensajes: Mensaje[]
   yoId: string
@@ -27,6 +28,9 @@ export function Conversacion({
   onEnviar: (texto: string) => void | Promise<void>
   alto?: string
   className?: string
+  /** Canal de anuncios: se oculta el campo de texto (las reglas de Firestore también lo niegan). */
+  soloLectura?: boolean
+  avisoSoloLectura?: string
 }) {
   const [texto, setTexto] = useState('')
   const [enviando, setEnviando] = useState(false)
@@ -72,7 +76,7 @@ export function Conversacion({
         <AnimatePresence initial={false}>
           {mensajes.map((m) => {
             const mio = m.autorId === yoId
-            const coach = m.autorRol === 'entrenador'
+            const coach = m.autorRol === 'entrenador' || m.autorRol === 'admin'
             return (
               <motion.div
                 key={m.id}
@@ -104,7 +108,7 @@ export function Conversacion({
                     </span>
                     {coach && !mio && (
                       <span className="label-caps text-[8px] px-1.5 py-0.5 rounded bg-[rgba(230,255,0,0.12)] text-[var(--color-primary-fixed)] shrink-0">
-                        Coach
+                        {m.autorRol === 'admin' ? 'Admin' : 'Coach'}
                       </span>
                     )}
                     <span className="text-[9px] text-[var(--color-on-surface-variant)]/35 shrink-0">{cuando(m.ts)}</span>
@@ -126,24 +130,31 @@ export function Conversacion({
         <div ref={finRef} />
       </div>
 
-      <form onSubmit={enviar} className="flex flex-col gap-2 mt-4 pt-4 border-t border-white/5">
-        {error && (
-          <p className="text-[11px] text-[var(--color-danger-crimson)]">{error}</p>
-        )}
-        <div className="flex gap-2">
-          <input
-            value={texto}
-            onChange={(e) => setTexto(e.target.value)}
-            placeholder={placeholder}
-            aria-label={placeholder}
-            disabled={enviando}
-            className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-full px-5 py-3 text-[13px] text-white placeholder:text-white/25 focus:border-[rgba(230,255,0,0.5)] focus:outline-none transition-colors disabled:opacity-60"
-          />
-          <Button type="submit" size="sm" disabled={!texto.trim() || enviando} loading={enviando} className="!rounded-full shrink-0">
-            <span className="material-symbols-outlined text-[18px]">send</span>
-          </Button>
+      {soloLectura ? (
+        <div className="flex items-center gap-3 mt-4 pt-4 border-t border-white/5 text-[var(--color-on-surface-variant)]/70">
+          <span className="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">lock</span>
+          <p className="text-[12px] leading-snug">{avisoSoloLectura}</p>
         </div>
-      </form>
+      ) : (
+        <form onSubmit={enviar} className="flex flex-col gap-2 mt-4 pt-4 border-t border-white/5">
+          {error && (
+            <p className="text-[11px] text-[var(--color-danger-crimson)]">{error}</p>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={texto}
+              onChange={(e) => setTexto(e.target.value)}
+              placeholder={placeholder}
+              aria-label={placeholder}
+              disabled={enviando}
+              className="flex-1 min-w-0 bg-white/5 border border-white/10 rounded-full px-5 py-3 text-[13px] text-white placeholder:text-white/25 focus:border-[rgba(230,255,0,0.5)] focus:outline-none transition-colors disabled:opacity-60"
+            />
+            <Button type="submit" size="sm" disabled={!texto.trim() || enviando} loading={enviando} className="!rounded-full shrink-0">
+              <span className="material-symbols-outlined text-[18px]">send</span>
+            </Button>
+          </div>
+        </form>
+      )}
     </div>
   )
 }

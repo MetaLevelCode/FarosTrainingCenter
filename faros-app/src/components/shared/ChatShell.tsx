@@ -25,13 +25,18 @@ export interface CanalItem {
   vacio: string
   placeholder: string
   avatarUrl?: string | null
+  /** Canal de anuncios: quien lo ve no puede escribir (ver Conversacion). */
+  soloLectura?: boolean
+  avisoSoloLectura?: string
 }
 
-export function ChatShell({ canales, yoId, cargando, onEnviar }: {
+export function ChatShell({ canales, yoId, cargando, onEnviar, sinCanales = 'Aún no tienes clases asignadas.' }: {
   canales: CanalItem[]
   yoId: string
   cargando?: boolean
   onEnviar: (canalId: string, texto: string) => Promise<void>
+  /** Texto cuando no hay ningún canal para abrir. */
+  sinCanales?: string
 }) {
   const [activoId, setActivoId] = useState<string | null>(null)
   const [verHilo, setVerHilo] = useState(false) // controla el swap de pantalla en mobile
@@ -116,7 +121,7 @@ export function ChatShell({ canales, yoId, cargando, onEnviar }: {
         {!activo ? (
           <div className="flex-1 flex items-center justify-center px-6">
             <p className="text-sm text-white/40 text-center">
-              {cargando ? '' : 'Aún no tienes clases asignadas.'}
+              {cargando ? '' : sinCanales}
             </p>
           </div>
         ) : (
@@ -145,6 +150,8 @@ export function ChatShell({ canales, yoId, cargando, onEnviar }: {
                 vacio={activo.vacio}
                 alto="flex-1 min-h-0"
                 className="h-full"
+                soloLectura={activo.soloLectura}
+                avisoSoloLectura={activo.avisoSoloLectura}
               />
             </div>
           </>

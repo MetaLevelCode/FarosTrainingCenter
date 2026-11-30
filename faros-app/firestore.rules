@@ -15,6 +15,11 @@ rules_version = '2';
 //     varios planes concurrentes (ej. natación personalizada + actividad
 //     física a la vez), indexado por suscripcionId para poder actualizar
 //     una sola entrada por dot-path sin tocar las demás.
+//   accesoVirtual: { hasta: number (ms), nombre: string } | null (optional)
+//     — Zona Virtual: hasta cuándo hay Plan Virtual y con qué nombre sale el
+//     alumno en el ranking. Las reglas no pueden recorrer suscripcionesActivas,
+//     por eso va aparte. Lo escriben el admin (aprobar / editar un plan) y
+//     POST /api/virtual/acceso (Admin SDK), nunca el propio alumno.
 //
 // perfiles_publicos/{uid}  — read: true (público, sin login); write: false
 //   Subconjunto público de un profesor (usuarios/{uid}): nombres,
@@ -46,6 +51,25 @@ rules_version = '2';
 //   rutinas_virtuales/{id}/sesiones/{id}
 //     titulo, descripcion, videoUrl, orden, completada: bool, completadaEn
 //
+// virtual_entrenamientos/{alumnoId}_{fecha}  — Zona Virtual: plan y carga del día
+//   alumnoId, profesorId, fecha ('yyyy-MM-dd'), tipo, titulo, descripcion,
+//   carga (0-5), duracionMin, distanciaM, lugar, enlace, completado: bool,
+//   completadoEn. El profesor/admin escribe el contenido; el alumno dueño
+//   SOLO completado/completadoEn. Un doc por alumno y día (el id lo impone).
+//
+// virtual_tiempos/{id}  — Zona Virtual: marcas personales autodeclaradas
+//   alumnoId, nombreAlumno ("Carlos M.", el de accesoVirtual), prueba
+//   ('libre-50'…), tiempoCs (centésimas), fecha (no futura), publico: bool,
+//   nota, creadoEn (hora del servidor). publico:true la hace visible para
+//   todos (ranking); si no, solo su dueño. Registrar o dejar pública una marca
+//   exige Plan Virtual vigente. Se puede cambiar publico/nota y borrar, pero
+//   no el tiempo (borrar y volver a registrar).
+//
+// virtual_recursos/{id}  — Zona Virtual: biblioteca de ejercicios
+//   titulo, descripcion, categoria, nivel, tipo ('enlace'|'animacion'), url,
+//   animacionId, creadoPor. read: staff y alumnos con Plan Virtual vigente;
+//   write: admin/profesor.
+//
 // asistencias/{id}
 //   claseId: string, usuarioId: string, registradoPor: string, asistio: bool
 //
@@ -60,8 +84,11 @@ rules_version = '2';
 //
 // mensajes/{canalId}  — doc de control (Admin SDK only): participantes: [uid]
 //   mensajes/{canalId}/items/{id}
-//     autorId: string, autorNombre: string, autorRol: 'alumno'|'entrenador',
+//     autorId: string, autorNombre: string, autorRol: 'alumno'|'entrenador'|'admin',
 //     texto: string, ts: number
+//   Canal especial 'aula:virtual' (Aula Virtual): sin doc de control; lo leen
+//   el staff y los alumnos con Plan Virtual vigente, y solo escriben
+//   admin/profesor. En todos los canales autorRol debe ser el rol real.
 //
 // notificaciones/{id}  — avisos por acciones que afectan a otro usuario
 //   destinatarioId: string|null (uno de los dos), paraRol: 'admin'|null,
@@ -158,7 +185,8 @@ service cloud.firestore {
         // de forma aislada, nunca pudo verificar.
         || (isOwner(uid)
             && !request.resource.data.diff(resource.data).affectedKeys()
-                .hasAny(['rol', 'activo', 'suscripcionActiva', 'suscripcionesActivas', 'estadisticas'])
+                .hasAny(['rol', 'activo', 'suscripcionActiva', 'suscripcionesActivas', 'estadisticas',
+                         'accesoVirtual'])
             && disponibilidadValida());
 
       allow delete: if isAdmin();
@@ -393,6 +421,196 @@ service cloud.firestore {
       }
     }
 
+    // ── virtual_* · Zona Virtual ─────────────────────────────
+    // Módulo independiente del lado presencial (src/lib/virtual). La lista
+    // de pruebas debe coincidir con src/lib/virtual/pruebas.ts.
+    //
+    // Los campos opcionales viajan SIEMPRE (con null si no hay valor): leer
+    // una clave ausente es un error de evaluación y deniega la escritura.
+
+    function pruebaVirtualValida(p) {
+      return p in [
+        'libre-50', 'libre-100', 'libre-200', 'libre-400', 'libre-800', 'libre-1500',
+        'libre_larga-2000', 'libre_larga-3000', 'libre_larga-5000',
+        'espalda-50', 'espalda-100', 'espalda-200',
+        'pecho-50', 'pecho-100', 'pecho-200',
+        'mariposa-50', 'mariposa-100', 'mariposa-200',
+        'combinado-200', 'combinado-400'
+      ];
+    }
+
+    // yyyy-MM-dd con mes 01-12 y día 01-31. No comprueba que el día exista en ese
+    // mes (31 de febrero), pero sí lo mínimo para que una fecha ajena nunca llegue
+    // a otra pantalla con un mes fuera de rango: el ranking formatea la fecha de las
+    // marcas DE OTROS alumnos, y un "2026-99-01" lo tumbaría para todos.
+    function fechaIsoValida(f) {
+      return f is string
+        && f.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function nuloOTexto(valor, maxLen) {
+      return valor == null || (valor is string && valor.size() <= maxLen);
+    }
+
+    function nuloOEntero(valor, minimo, maximo) {
+      return valor == null || (valor is int && valor >= minimo && valor <= maximo);
+    }
+
+    // Solo http(s): nunca javascript: ni data: en un enlace que se renderiza como <a href>.
+    function nuloOUrl(valor) {
+      return valor == null
+        || (valor is string && valor.size() <= 500 && valor.matches('^https?://.+'));
+    }
+
+    // usuarios/{uid}.accesoVirtual — ver el modelo de datos arriba.
+    function accesoVirtual() {
+      return getUsuario().get('accesoVirtual', null);
+    }
+
+    // Estudiante con Plan Virtual vigente. Lo que muestra la pantalla no basta:
+    // sin esto, cualquier estudiante entraba a la Zona Virtual llamando a la API.
+    function conPlanVirtual() {
+      let a = accesoVirtual();
+      return isEstudiante() && a is map && a.hasta is number && a.hasta > request.time.toMillis();
+    }
+
+    // Un día que en Colombia (UTC-5, sin horario de verano) todavía no llega no
+    // vale. timestamp.date() es la medianoche UTC de ese día. Va después de
+    // fechaIsoValida(), que asegura el formato.
+    function fechaNoFutura(f) {
+      let p = f.split('-');
+      return timestamp.date(int(p[0]), int(p[1]), int(p[2])) <= request.time - duration.value(5, 'h');
+    }
+
+    // ── virtual_entrenamientos ──
+
+    function contenidoEntrenamientoValido() {
+      let d = request.resource.data;
+      return d.tipo in ['entrenamiento', 'clase_en_vivo', 'descanso']
+        && d.titulo is string && d.titulo.size() <= 120
+        && d.descripcion is string && d.descripcion.size() <= 4000
+        && d.carga is int && d.carga >= 0 && d.carga <= 5
+        && nuloOEntero(d.duracionMin, 1, 600)
+        && nuloOEntero(d.distanciaM, 0, 100000)
+        && nuloOTexto(d.lugar, 160)
+        && nuloOUrl(d.enlace);
+    }
+
+    match /virtual_entrenamientos/{entrenId} {
+      // `resource == null` deja que un profesor haga getDoc de un día todavía
+      // sin plan (guardarEntrenamiento lee antes de crear o actualizar): no
+      // expone nada porque no hay documento.
+      allow read: if isAdmin()
+        || (isProfesor() && (resource == null || resource.data.profesorId == request.auth.uid))
+        || (isAuthenticated() && resource.data.alumnoId == request.auth.uid);
+
+      // El id fija un solo plan por alumno y día.
+      allow create: if isAdminOrProfesor()
+        && (isAdmin() || request.resource.data.profesorId == request.auth.uid)
+        && entrenId == request.resource.data.alumnoId + '_' + request.resource.data.fecha
+        && request.resource.data.keys().hasOnly([
+             'alumnoId', 'profesorId', 'fecha', 'tipo', 'titulo', 'descripcion', 'carga',
+             'duracionMin', 'distanciaM', 'lugar', 'enlace',
+             'completado', 'completadoEn', 'creadoEn', 'actualizadoEn',
+           ])
+        && fechaIsoValida(request.resource.data.fecha)
+        && request.resource.data.completado == false
+        && request.resource.data.completadoEn == null
+        && contenidoEntrenamientoValido();
+
+      allow update: if isAdmin()
+        // Profesor dueño: contenido sí, completado/completadoEn nunca.
+        || (isProfesor() && resource.data.profesorId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['tipo', 'titulo', 'descripcion', 'carga', 'duracionMin',
+                           'distanciaM', 'lugar', 'enlace', 'actualizadoEn'])
+            && contenidoEntrenamientoValido())
+        // Alumno dueño: SOLO marcar/desmarcar como completado.
+        || (isEstudiante() && resource.data.alumnoId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['completado', 'completadoEn'])
+            && request.resource.data.completado is bool
+            && (request.resource.data.completadoEn == null
+                || request.resource.data.completadoEn is number));
+
+      allow delete: if isAdmin()
+        || (isProfesor() && resource.data.profesorId == request.auth.uid);
+    }
+
+    // ── virtual_tiempos ──
+
+    match /virtual_tiempos/{tiempoId} {
+      // Las consultas deben filtrar por alumnoId (las propias) o por
+      // publico == true (el ranking); una regla no filtra, niega la consulta.
+      allow read: if isAdmin()
+        || isOwner(resource.data.alumnoId)
+        || (activoOk() && resource.data.publico == true);
+
+      allow create: if conPlanVirtual()
+        && request.resource.data.alumnoId == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+             'alumnoId', 'nombreAlumno', 'prueba', 'tiempoCs', 'fecha', 'publico', 'nota', 'creadoEn',
+           ])
+        // El nombre del ranking es el del perfil, no uno que elija quien llama.
+        && request.resource.data.nombreAlumno == accesoVirtual().nombre
+        && validString('nombreAlumno', 60)
+        && pruebaVirtualValida(request.resource.data.prueba)
+        && request.resource.data.tiempoCs is int
+        && request.resource.data.tiempoCs >= 1500          // 15 s
+        && request.resource.data.tiempoCs <= 4320000       // 12 h
+        && fechaIsoValida(request.resource.data.fecha)
+        && fechaNoFutura(request.resource.data.fecha)
+        && request.resource.data.publico is bool
+        && nuloOTexto(request.resource.data.nota, 280)
+        // serverTimestamp(): la hora de registro desempata el ranking.
+        && request.resource.data.creadoEn == request.time;
+
+      // El tiempo y la prueba no se editan: una marca publicada no puede
+      // "mejorar" en silencio (se borra y se registra de nuevo). Ocultarla o
+      // editar una privada no exige el plan; dejarla pública, sí.
+      allow update: if isEstudiante() && resource.data.alumnoId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['publico', 'nota'])
+        && request.resource.data.publico is bool
+        && nuloOTexto(request.resource.data.nota, 280)
+        && (request.resource.data.publico == false || conPlanVirtual());
+
+      // Staff puede borrar marcas dudosas del ranking (moderación).
+      allow delete: if isAdminOrProfesor() || isOwner(resource.data.alumnoId);
+    }
+
+    // ── virtual_recursos ──
+
+    function recursoVirtualValido() {
+      let d = request.resource.data;
+      return validString('titulo', 120)
+        && validString('descripcion', 1000)
+        && d.categoria in ['libre', 'espalda', 'pecho', 'mariposa', 'combinado',
+                           'tecnica', 'respiracion', 'fuerza', 'movilidad']
+        && d.nivel in ['basico', 'intermedio', 'avanzado']
+        && ((d.tipo == 'enlace' && d.url != null && nuloOUrl(d.url) && d.animacionId == null)
+            || (d.tipo == 'animacion' && d.url == null
+                && d.animacionId in ['brazada-crol', 'patada-aleteo', 'respiracion-bilateral']));
+    }
+
+    match /virtual_recursos/{recursoId} {
+      allow read: if isAdminOrProfesor() || conPlanVirtual();
+
+      allow create: if isAdminOrProfesor()
+        && request.resource.data.keys().hasOnly([
+             'titulo', 'descripcion', 'categoria', 'nivel', 'tipo', 'url', 'animacionId',
+             'creadoPor', 'creadoEn', 'actualizadoEn',
+           ])
+        && request.resource.data.creadoPor == request.auth.uid
+        && recursoVirtualValido();
+
+      allow update: if isAdminOrProfesor()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['titulo', 'descripcion', 'categoria', 'nivel', 'tipo', 'url', 'animacionId', 'actualizadoEn'])
+        && recursoVirtualValido();
+
+      allow delete: if isAdminOrProfesor();
+    }
+
     // ── movimientos ──────────────────────────────────────────
 
     match /movimientos/{movId} {
@@ -450,18 +668,39 @@ service cloud.firestore {
       );
     }
 
+    // Aula Virtual (Zona Virtual): canal fijo 'aula:virtual', sin doc de
+    // control ni lista de participantes. Lo LEEN el staff y los alumnos con
+    // Plan Virtual vigente; solo ESCRIBEN admin y profesor — los estudiantes
+    // quedan en solo lectura (esMiembroCanal no incluye este canal, así que
+    // tampoco pueden crear por esa vía).
+    function esAulaVirtual(canalId) {
+      return canalId == 'aula:virtual';
+    }
+
+    // La insignia del mensaje (Admin / Coach) sale de autorRol, así que debe ser
+    // el rol real. El portal deja al admin escribir como entrenador.
+    function firmaValida() {
+      let r = request.resource.data.autorRol;
+      return (r == 'admin' && isAdmin())
+        || (r == 'entrenador' && isAdminOrProfesor())
+        || (r == 'alumno' && isEstudiante());
+    }
+
     match /mensajes/{canalId} {
       // Doc de control: actualizado principalmente por Admin SDK (mantiene `participantes`)
       // y reglas de arriba (get()). Admin permitido como respaldo.
       allow read, write: if isAdmin();
 
       match /items/{mensajeId} {
-        allow read: if isAdmin() || esMiembroCanal(canalId);
+        allow read: if isAdmin() || esMiembroCanal(canalId)
+          || (esAulaVirtual(canalId) && (isProfesor() || conPlanVirtual()));
 
-        allow create: if (isAdmin() || esMiembroCanal(canalId))
+        // En el Aula solo escribe el staff, así que nunca sale firmado como 'alumno'.
+        allow create: if (isAdmin() || esMiembroCanal(canalId) || (esAulaVirtual(canalId) && isProfesor()))
           && request.resource.data.autorId == request.auth.uid
           && request.resource.data.keys().hasOnly(['autorId', 'autorNombre', 'autorRol', 'autorFoto', 'texto', 'ts'])
-          && validString('texto', 2000);
+          && validString('texto', 2000)
+          && firmaValida();
 
         // v1: sin editar/borrar mensajes propios.
         allow update, delete: if isAdmin();

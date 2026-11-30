@@ -16,7 +16,8 @@ import { FarosWordmark, Spinner } from '@/components/ui'
 import { CuentaSuspendida } from '@/components/shared/CuentaSuspendida'
 import { PendienteSync } from '@/components/shared/PendienteSync'
 import { NotificationBell } from '@/components/layout/NotificationBell'
-import type { UserRole } from '@/lib/types'
+import { suscripcionVirtualActiva } from '@/lib/virtual/acceso'
+import type { UserRole, Usuario } from '@/lib/types'
 
 interface NavItem { label: string; href: string; icon: string }
 
@@ -43,7 +44,36 @@ const NAV: Record<UserRole, NavItem[]> = {
     { label: 'Usuarios', href: '/admin/usuarios', icon: 'groups' },
     { label: 'Finanzas', href: '/admin/finanzas', icon: 'payments' },
     { label: 'Planes', href: '/admin/planes', icon: 'event' },
+    { label: 'Zona Virtual', href: '/portal/virtual/planificador', icon: 'smart_display' },
   ],
+}
+
+// Zona Virtual: área independiente del lado presencial, con su propia
+// navegación. Incluye /dashboard/virtual (la rutina en video del Plan
+// Virtual) para que el alumno no "salga" de la zona al abrirla.
+const NAV_VIRTUAL: NavItem[] = [
+  { label: 'Panel', href: '/virtual', icon: 'dashboard' },
+  { label: 'Mis tiempos', href: '/virtual/tiempos', icon: 'timer' },
+  { label: 'Ranking', href: '/virtual/ranking', icon: 'leaderboard' },
+  { label: 'Biblioteca', href: '/virtual/biblioteca', icon: 'menu_book' },
+  { label: 'Mensajes', href: '/virtual/mensajes', icon: 'forum' },
+  { label: 'Rutina en video', href: '/dashboard/virtual', icon: 'smart_display' },
+  { label: 'Perfil', href: '/dashboard/perfil', icon: 'account_circle' },
+]
+
+const esAreaVirtual = (pathname: string) =>
+  pathname.startsWith('/virtual') || pathname === '/dashboard/virtual'
+
+function navItemsPara(user: Usuario | null, pathname: string): NavItem[] {
+  if (!user) return []
+  if (user.rol !== 'estudiante') return NAV[user.rol]
+  // Sin Plan Virtual vigente (nunca lo tuvo o venció) el menú es el presencial de siempre, aunque
+  // esté en una pantalla de la zona: ahí solo ve la invitación a (re)activarlo.
+  if (!suscripcionVirtualActiva(user)) return NAV.estudiante
+  if (esAreaVirtual(pathname)) return NAV_VIRTUAL
+  // Con Plan Virtual vigente, el acceso a su zona va justo después del Dashboard.
+  const [dashboard, ...resto] = NAV.estudiante
+  return [dashboard, { label: 'Zona Virtual', href: '/virtual', icon: 'pool' }, ...resto]
 }
 
 export function AppShell({ title, children, hideFab = false }: { title: string; children: ReactNode; hideFab?: boolean }) {
@@ -53,7 +83,12 @@ export function AppShell({ title, children, hideFab = false }: { title: string; 
   const [fabOpen, setFabOpen] = useState(false)
   const fabRef = useRef<HTMLDivElement>(null)
 
-  const navItems = user ? NAV[user.rol] : []
+  const navItems = navItemsPara(user, pathname)
+  const homeHref = !user ? '/'
+    : user.rol === 'admin' ? '/admin'
+    : user.rol === 'profesor' ? '/portal'
+    : esAreaVirtual(pathname) ? '/virtual'
+    : '/dashboard'
 
   // El navegador a veces reusa la posición de scroll de una visita anterior
   // a esta misma ruta (ej. tras login con router.replace) — forzamos arriba
@@ -126,7 +161,7 @@ export function AppShell({ title, children, hideFab = false }: { title: string; 
       >
         <div className="h-20 px-5 md:px-10 flex items-center justify-between">
           <div className="flex items-center gap-6">
-            <Link href={user ? (user.rol === 'admin' ? '/admin' : user.rol === 'profesor' ? '/portal' : '/dashboard') : '/'}>
+            <Link href={homeHref}>
               <FarosWordmark size="sm" />
             </Link>
             <span className="hidden md:block w-px h-6 bg-white/10" />
