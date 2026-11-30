@@ -31,20 +31,31 @@ function DisponibilidadPersonal() {
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [guardado, setGuardado] = useState(false)
+  // true cuando Día/Desde/Hasta fueron tocados y aún no se pulsó «Agregar».
+  // Antes, «Guardar» ignoraba ese borrador y guardaba la lista vacía sin avisar.
+  const [borradorPendiente, setBorradorPendiente] = useState(false)
 
-  function agregarFranja() {
-    setError(null)
+  /** Valida el borrador y devuelve la lista con la franja nueva, o null (y deja el error). */
+  function conBorrador(): FranjaDisponibilidad[] | null {
     if (nuevoInicio >= nuevoFin) {
       setError('La hora de inicio debe ser antes que la de fin.')
-      return
+      return null
     }
     const yaExiste = franjas.some((f) => f.dow === nuevoDow && f.horaInicio < nuevoFin && nuevoInicio < f.horaFin)
     if (yaExiste) {
       setError('Esa franja se solapa con una que ya agregaste.')
-      return
+      return null
     }
-    setFranjas((prev) => [...prev, { dow: nuevoDow, horaInicio: nuevoInicio, horaFin: nuevoFin }]
-      .sort((a, b) => a.dow - b.dow || a.horaInicio.localeCompare(b.horaInicio)))
+    return [...franjas, { dow: nuevoDow, horaInicio: nuevoInicio, horaFin: nuevoFin }]
+      .sort((a, b) => a.dow - b.dow || a.horaInicio.localeCompare(b.horaInicio))
+  }
+
+  function agregarFranja() {
+    setError(null)
+    const lista = conBorrador()
+    if (!lista) return
+    setFranjas(lista)
+    setBorradorPendiente(false)
     setGuardado(false)
   }
 
@@ -55,13 +66,29 @@ function DisponibilidadPersonal() {
 
   async function guardar() {
     if (!user) return
-    setGuardando(true)
     setError(null)
+
+    // Si dejó una franja a medias sin pulsar «Agregar», se incluye al guardar.
+    let aGuardar = franjas
+    if (borradorPendiente) {
+      const lista = conBorrador()
+      if (!lista) return
+      aGuardar = lista
+    }
+    // Vaciar a propósito una lista que ya tenía franjas sí se permite.
+    if (aGuardar.length === 0 && (user.disponibilidadPersonal?.length ?? 0) === 0) {
+      setError('Aún no has agregado ninguna franja. Elige día y horas, pulsa «Agregar» y luego «Guardar».')
+      return
+    }
+
+    setGuardando(true)
     try {
       const [{ db }, { doc, updateDoc }] = await Promise.all([
         getFirebase(), import('firebase/firestore'),
       ])
-      await updateDoc(doc(db, 'usuarios', user.uid), { disponibilidadPersonal: franjas })
+      await updateDoc(doc(db, 'usuarios', user.uid), { disponibilidadPersonal: aGuardar })
+      setFranjas(aGuardar)
+      setBorradorPendiente(false)
       await refreshUser()
       setGuardado(true)
     } catch {
@@ -109,7 +136,7 @@ function DisponibilidadPersonal() {
           <label className="label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">Día</label>
           <select
             value={nuevoDow}
-            onChange={(e) => setNuevoDow(Number(e.target.value))}
+            onChange={(e) => { setNuevoDow(Number(e.target.value)); setBorradorPendiente(true) }}
             className="bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white"
           >
             {DIAS.map((d, i) => <option key={i} value={i}>{d}</option>)}
@@ -120,7 +147,7 @@ function DisponibilidadPersonal() {
           <input
             type="time"
             value={nuevoInicio}
-            onChange={(e) => setNuevoInicio(e.target.value)}
+            onChange={(e) => { setNuevoInicio(e.target.value); setBorradorPendiente(true) }}
             className="bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white"
           />
         </div>
@@ -129,13 +156,18 @@ function DisponibilidadPersonal() {
           <input
             type="time"
             value={nuevoFin}
-            onChange={(e) => setNuevoFin(e.target.value)}
+            onChange={(e) => { setNuevoFin(e.target.value); setBorradorPendiente(true) }}
             className="bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white"
           />
         </div>
         <Button variant="outline" size="sm" onClick={agregarFranja}>Agregar</Button>
       </div>
 
+      {borradorPendiente && !error && (
+        <p className="text-xs text-[var(--color-primary-fixed)] mb-4">
+          Tienes una franja sin agregar: pulsa «Agregar» (o «Guardar» y se incluirá).
+        </p>
+      )}
       {error && <p className="text-sm text-[var(--color-danger-crimson)] mb-4">{error}</p>}
 
       <div className="flex items-center gap-3">

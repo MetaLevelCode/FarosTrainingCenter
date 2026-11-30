@@ -87,12 +87,15 @@ export default function UsuariosPage() {
   const [nuevoDow, setNuevoDow] = useState(1)
   const [nuevoInicio, setNuevoInicio] = useState('14:00')
   const [nuevoFin, setNuevoFin] = useState('16:00')
+  // true cuando Día/Desde/Hasta fueron tocados y aún no se pulsó «Agregar».
+  const [borradorProfesor, setBorradorProfesor] = useState(false)
   const [guardandoDisponibilidad, setGuardandoDisponibilidad] = useState(false)
   const [disponibilidadMensaje, setDisponibilidadMensaje] = useState<{ tipo: 'ok' | 'error'; texto: string } | null>(null)
 
   useEffect(() => {
     if (selectedUser?.rol === 'profesor') {
       setFranjasProfesor(selectedUser.disponibilidadPersonal ?? [])
+      setBorradorProfesor(false)
       setDisponibilidadMensaje(null)
     }
   }, [selectedUser])
@@ -125,21 +128,27 @@ export default function UsuariosPage() {
   const totalProfesores = usuarios.filter((u) => u.rol === 'profesor').length
   const suspendidos = usuarios.filter((u) => u.activo === false).length
 
-  function agregarFranjaProfesor() {
-    setDisponibilidadMensaje(null)
+  /** Valida el borrador y devuelve la lista con la franja nueva, o null (y deja el error). */
+  function franjasConBorrador(): FranjaDisponibilidad[] | null {
     if (nuevoInicio >= nuevoFin) {
       setDisponibilidadMensaje({ tipo: 'error', texto: 'La hora de inicio debe ser anterior a la de fin.' })
-      return
+      return null
     }
     const yaExiste = franjasProfesor.some((f) => f.dow === nuevoDow && f.horaInicio < nuevoFin && nuevoInicio < f.horaFin)
     if (yaExiste) {
       setDisponibilidadMensaje({ tipo: 'error', texto: 'Esa franja se solapa con una que ya agregaste.' })
-      return
+      return null
     }
-    setFranjasProfesor((prev) =>
-      [...prev, { dow: nuevoDow, horaInicio: nuevoInicio, horaFin: nuevoFin }]
-        .sort((a, b) => a.dow - b.dow || a.horaInicio.localeCompare(b.horaInicio))
-    )
+    return [...franjasProfesor, { dow: nuevoDow, horaInicio: nuevoInicio, horaFin: nuevoFin }]
+      .sort((a, b) => a.dow - b.dow || a.horaInicio.localeCompare(b.horaInicio))
+  }
+
+  function agregarFranjaProfesor() {
+    setDisponibilidadMensaje(null)
+    const lista = franjasConBorrador()
+    if (!lista) return
+    setFranjasProfesor(lista)
+    setBorradorProfesor(false)
   }
 
   function quitarFranjaProfesor(i: number) {
@@ -148,13 +157,32 @@ export default function UsuariosPage() {
 
   async function guardarDisponibilidadProfesor() {
     if (!selectedUser) return
-    setGuardandoDisponibilidad(true)
     setDisponibilidadMensaje(null)
+
+    // Si dejó una franja a medias sin pulsar «Agregar», se incluye al guardar.
+    let aGuardar = franjasProfesor
+    if (borradorProfesor) {
+      const lista = franjasConBorrador()
+      if (!lista) return
+      aGuardar = lista
+    }
+    // Vaciar a propósito una lista que ya tenía franjas sí se permite.
+    if (aGuardar.length === 0 && (selectedUser.disponibilidadPersonal?.length ?? 0) === 0) {
+      setDisponibilidadMensaje({
+        tipo: 'error',
+        texto: 'Aún no hay ninguna franja. Elige día y horas, pulsa «+ Agregar a la lista» y luego «Guardar».',
+      })
+      return
+    }
+
+    setGuardandoDisponibilidad(true)
     try {
-      await actualizarDisponibilidadProfesor(selectedUser.uid, franjasProfesor)
-      setSelectedUser((prev) => (prev ? { ...prev, disponibilidadPersonal: franjasProfesor } : null))
+      await actualizarDisponibilidadProfesor(selectedUser.uid, aGuardar)
+      setFranjasProfesor(aGuardar)
+      setBorradorProfesor(false)
+      setSelectedUser((prev) => (prev ? { ...prev, disponibilidadPersonal: aGuardar } : null))
       setUsuarios((prev) =>
-        prev.map((u) => (u.uid === selectedUser.uid ? { ...u, disponibilidadPersonal: franjasProfesor } : u))
+        prev.map((u) => (u.uid === selectedUser.uid ? { ...u, disponibilidadPersonal: aGuardar } : u))
       )
       setDisponibilidadMensaje({ tipo: 'ok', texto: '¡Disponibilidad guardada correctamente!' })
       setTimeout(() => setDisponibilidadMensaje(null), 2500)
@@ -720,7 +748,7 @@ export default function UsuariosPage() {
                             <label className="label-caps text-[8px] text-white/40 block mb-1">Día</label>
                             <select
                               value={nuevoDow}
-                              onChange={(e) => setNuevoDow(Number(e.target.value))}
+                              onChange={(e) => { setNuevoDow(Number(e.target.value)); setBorradorProfesor(true) }}
                               className="w-full bg-[#1a1a1a] border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--color-primary-fixed)] cursor-pointer"
                             >
                               {DIAS.map((d, i) => <option key={i} value={i}>{d}</option>)}
@@ -731,7 +759,7 @@ export default function UsuariosPage() {
                             <input
                               type="time"
                               value={nuevoInicio}
-                              onChange={(e) => setNuevoInicio(e.target.value)}
+                              onChange={(e) => { setNuevoInicio(e.target.value); setBorradorProfesor(true) }}
                               className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--color-primary-fixed)]"
                             />
                           </div>
@@ -740,7 +768,7 @@ export default function UsuariosPage() {
                             <input
                               type="time"
                               value={nuevoFin}
-                              onChange={(e) => setNuevoFin(e.target.value)}
+                              onChange={(e) => { setNuevoFin(e.target.value); setBorradorProfesor(true) }}
                               className="w-full bg-white/5 border border-white/10 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-[var(--color-primary-fixed)]"
                             />
                           </div>
@@ -756,6 +784,11 @@ export default function UsuariosPage() {
                         </div>
                       </div>
 
+                      {borradorProfesor && !disponibilidadMensaje && (
+                        <p className="text-[11px] font-semibold text-[var(--color-primary-fixed)]">
+                          Tienes una franja sin agregar: pulsa «+ Agregar a la lista» (o «Guardar» y se incluirá).
+                        </p>
+                      )}
                       {disponibilidadMensaje && (
                         <p className={`text-[11px] font-semibold ${
                           disponibilidadMensaje.tipo === 'ok' ? 'text-[var(--color-success-emerald)]' : 'text-[var(--color-danger-crimson)]'
