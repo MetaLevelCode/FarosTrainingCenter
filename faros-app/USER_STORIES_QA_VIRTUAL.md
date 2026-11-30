@@ -103,18 +103,53 @@ roles de verdad, Storage. Es un **segundo proyecto de Firebase**, separado de pr
 2. Usa la **misma copia limpia** del nivel 1 (`../faros-qa/faros-app`) y crea ahí su propio
    `.env.local` con las credenciales del proyecto de pruebas (las `NEXT_PUBLIC_FIREBASE_*` y,
    para las rutas del servidor, su `FIREBASE_SERVICE_ACCOUNT_KEY`). **Nunca copies el
-   `.env.local` de producción a esa carpeta.**
-3. Publica reglas, índices y storage **solo** en el proyecto de pruebas:
+   `.env.local` de producción a esa carpeta.** Sin esa llave, las rutas `/api/*` (compras,
+   aprobaciones, acceso virtual) usan las credenciales de tu sesión de `gcloud`, que
+   podrían apuntar a otro proyecto: **no pruebes compras ni pagos hasta ponerla.**
+3. **Blinda la copia antes de desplegar nada.** Dos archivos del repo apuntan a producción
+   y en esa carpeta hay que cambiarlos (sin commitearlos):
+   - `.firebaserc`: cambia `"default"` por el proyecto de pruebas.
+   - `firebase.json` → `storage.bucket`: viene fijo con el bucket de producción
+     (`faros-training-center.firebasestorage.app`); ponle el del proyecto de pruebas.
+     Si no, `firebase deploy --only storage` aplicaría las reglas al bucket **real**
+     aunque pases `--project`.
+   - No despliegues App Hosting desde esa carpeta: `apphosting.yaml` trae las variables
+     públicas de producción.
+
+   Después publica reglas e índices **solo** en el proyecto de pruebas:
    ```bash
-   firebase deploy --only firestore:rules,firestore:indexes,storage --project faros-pruebas
+   firebase deploy --only firestore:rules,firestore:indexes --project faros-pruebas
+   firebase deploy --only storage --project faros-pruebas   # cuando Storage esté activado
    ```
 4. Arranca (`npm run dev -- -p 3100`) y **verifica antes de empezar** que apunta al de
    pruebas: `grep PROJECT_ID .env.local` debe decir `faros-pruebas`, y en DevTools →
    Network las llamadas a Firestore deben llevar ese nombre de proyecto.
-5. Crea las cuentas de la tabla de abajo registrándolas desde `/registro`. El **primer
-   admin** (y los profesores) se hacen cambiando el campo `rol` en Firestore → `usuarios` →
-   su documento, desde la consola del proyecto de pruebas. Después, el admin carga sedes,
-   grupos y tarifas en `/admin/planes`.
+5. **Carga los datos de ejemplo con el script** (en vez de crear todo a mano). Desde la
+   carpeta `faros-app` del repo normal, apuntando al `.env.local` de la copia de pruebas:
+   ```bash
+   node --env-file=../../faros-qa/faros-app/.env.local scripts/seed-demo.mjs            # ensayo, no escribe
+   node --env-file=../../faros-qa/faros-app/.env.local scripts/seed-demo.mjs --execute  # escribe
+   ```
+   El script **se niega a correr** contra producción (solo acepta proyectos de su lista
+   `PERMITIDOS`), solo usa `FIREBASE_SERVICE_ACCOUNT_KEY` y es repetible: volver a correrlo
+   restablece los datos. La contraseña de todas las cuentas es la constante `PASSWORD_DEMO`
+   del propio script. Crea estas cuentas (correos `@faros-demo.test`):
+
+   | Correo | Rol / estado | Historias |
+   |---|---|---|
+   | `admin@` | Admin | ZA1, ZA2, ZP3 |
+   | `coach1@` | Profesor P1 (entrenador de A, B y los rivales 1 y 2) | ZP1–ZP3 |
+   | `coach2@` | Profesor P2 (sin alumnos de A/B) | aislamiento en ZP1, ZS1 |
+   | `virtual-a@` | **Alumno A**: solo Plan Virtual vigente (28 días) | ZV3–ZV9 |
+   | `virtual-b@` | **Alumno B**: Plan Virtual + plan grupal presencial | ZV3 |
+   | `sinplan-c@` | **Alumno C**: sin ningún plan | ZV1, ZV2 |
+   | `vencido-d@` | **Alumno D**: Plan Virtual vencido hace 5 días | ZV2, ZA2 |
+   | `rival1@` – `rival3@` | Alumnos con plan y marcas públicas | ZV7 (ranking) |
+
+   También deja 2 sedes, 2 grupos, tarifas, 90 días de plan diario para A y B, 14 marcas,
+   4 recursos de biblioteca, 2 avisos del Aula y un chat de A con su entrenador. Las clases
+   presenciales no se siembran: B no verá clases en `/dashboard/asistencia`.
+   Para recorrer **ZV1** (la compra) usa a C: el script no deja ninguna compra hecha.
 6. Para ZA2 y vencimientos, el admin edita la suscripción del alumno desde `/admin/usuarios`.
 
 **Reglas de oro:** una carpeta = un proyecto; nunca correr `scripts/` ni `firebase deploy`
