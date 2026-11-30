@@ -9,6 +9,7 @@
 // ============================================================
 
 import { useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import { motion } from 'motion/react'
 import { useRoleGuard } from '@/hooks/useRoleGuard'
 import { GuardedShell } from '@/components/layout/AppShell'
@@ -153,10 +154,10 @@ export default function EstudiantesPage() {
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left min-w-[680px]">
+              <table className="w-full text-left min-w-[760px]">
                 <thead className="bg-white/5">
                   <tr>
-                    {['Estudiante', 'Nivel', 'Plan activo', 'Asistencia', 'Sesiones restantes', 'Estado'].map((h) => (
+                    {['Estudiante', 'Nivel', 'Plan activo', 'Asistencia', 'Sesiones restantes', 'Estado', 'RMs'].map((h) => (
                       <th key={h} className="px-6 py-4 label-caps text-[9px] text-[var(--color-on-surface-variant)]/50">{h}</th>
                     ))}
                   </tr>
@@ -164,11 +165,11 @@ export default function EstudiantesPage() {
                 <tbody className="divide-y divide-white/5">
                   {cargando ? (
                     <tr>
-                      <td colSpan={6} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/40">Cargando…</td>
+                      <td colSpan={7} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/40">Cargando…</td>
                     </tr>
                   ) : visibles.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
+                      <td colSpan={7} className="px-6 py-10 text-center text-sm text-[var(--color-on-surface-variant)]/60">
                         {estudiantes.length === 0
                           ? (user?.rol === 'admin' ? 'No hay estudiantes registrados aún.' : 'Aún no tienes alumnos inscritos en tus clases.')
                           : 'Ningún estudiante coincide.'}
@@ -230,6 +231,16 @@ export default function EstudiantesPage() {
                           <Badge variant={estado === 'Activo' ? 'success' : estado === 'Vencido' ? 'danger' : 'default'}>
                             {estado}
                           </Badge>
+                        </td>
+                        <td className="px-6 py-4">
+                          <Link
+                            href={`/portal/alumnos/${u.uid}`}
+                            aria-label={`Ver RMs de ${nombreCompleto(u)}`}
+                            className="inline-flex items-center gap-1.5 label-caps text-[10px] text-[var(--color-primary-fixed)] hover:underline min-h-[44px]"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">fitness_center</span>
+                            Ver
+                          </Link>
                         </td>
                       </tr>
                     )

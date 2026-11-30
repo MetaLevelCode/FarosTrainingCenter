@@ -10,7 +10,7 @@ import type {
   Usuario, Catalogo, Plan, Suscripcion, Transaccion,
   Clase, Asistencia, Movimiento, Categoria, UserRole,
   Sede, Grupo, Tarifas, RutinaVirtual, SesionVirtual,
-  Sugerencia, PerfilPublico, SuscripcionActiva, FranjaDisponibilidad,
+  Sugerencia, PerfilPublico, SuscripcionActiva, FranjaDisponibilidad, MarcaRm, UnidadRm,
 } from './types'
 
 // ── Utilidades internas ──────────────────────────────────────
@@ -1288,6 +1288,36 @@ export async function marcarSesionVirtual(rutinaId: string, sesionId: string, co
     completada,
     completadaEn: completada ? Date.now() : null,
   })
+}
+
+// ── rms ──────────────────────────────────────────────────────
+
+/** Todas las marcas de un alumno, de la más reciente a la más vieja. */
+export async function getRmsAlumno(alumnoId: string): Promise<MarcaRm[]> {
+  const [{ db }, { collection, query, where, getDocs }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  const snap = await getDocs(query(collection(db, 'rms'), where('alumnoId', '==', alumnoId)))
+  // Se ordena acá y no con orderBy() para no exigir un índice compuesto.
+  return snap.docs.map(docToId<MarcaRm>).sort((a, b) => b.fecha - a.fecha || b.creadoEn - a.creadoEn)
+}
+
+export async function crearRm(data: {
+  alumnoId: string; ejercicio: string; valor: number; unidad: UnidadRm; fecha: number; registradoPor: string
+}): Promise<MarcaRm> {
+  const [{ db }, { collection, addDoc }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  const payload = { ...data, ejercicio: data.ejercicio.trim(), tipo: 'peso' as const, creadoEn: Date.now() }
+  const ref = await addDoc(collection(db, 'rms'), payload)
+  return { ...payload, id: ref.id }
+}
+
+export async function eliminarRm(id: string): Promise<void> {
+  const [{ db }, { doc, deleteDoc }] = await Promise.all([
+    getFirebase(), import('firebase/firestore'),
+  ])
+  await deleteDoc(doc(db, 'rms', id))
 }
 
 // ── sugerencias ──────────────────────────────────────────────

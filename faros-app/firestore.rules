@@ -73,6 +73,10 @@ rules_version = '2';
 // asistencias/{id}
 //   claseId: string, usuarioId: string, registradoPor: string, asistio: bool
 //
+// rms/{id}  — marcas máximas (RM) por ejercicio; inmutables, sin update
+//   alumnoId: string, ejercicio: string, tipo: 'peso', valor: number,
+//   unidad: 'lb'|'kg', fecha: number, registradoPor: string, creadoEn: number
+//
 // movimientos/{id}   — write: admin only (or via approved transaction)
 //
 // categorias/{id}    — read: any auth; write: admin only
@@ -609,6 +613,38 @@ service cloud.firestore {
         && recursoVirtualValido();
 
       allow delete: if isAdminOrProfesor();
+    }
+
+    // ── rms ──────────────────────────────────────────────────
+    // Marcas máximas por ejercicio. Cada registro es inmutable (una marca
+    // nueva es un doc nuevo → el historial sale solo), así que no hay
+    // update. Las crea el propio alumno o un profesor/admin a su nombre.
+
+    match /rms/{rmId} {
+      allow read: if isAdminOrProfesor()
+        || (isAuthenticated() && resource.data.alumnoId == request.auth.uid);
+
+      allow create: if request.resource.data.registradoPor == request.auth.uid
+        && ((isEstudiante() && request.resource.data.alumnoId == request.auth.uid)
+            || isAdminOrProfesor())
+        && request.resource.data.keys().hasOnly([
+             'alumnoId', 'ejercicio', 'tipo', 'valor', 'unidad',
+             'fecha', 'registradoPor', 'creadoEn',
+           ])
+        && validString('alumnoId', 128)
+        && request.resource.data.ejercicio is string
+        && request.resource.data.ejercicio.size() > 0
+        && request.resource.data.ejercicio.size() <= 60
+        && request.resource.data.tipo == 'peso'
+        && request.resource.data.valor is number
+        && request.resource.data.valor > 0
+        && request.resource.data.valor <= 2000
+        && request.resource.data.unidad in ['lb', 'kg']
+        && request.resource.data.fecha is number
+        && request.resource.data.creadoEn is number;
+
+      allow delete: if isAdminOrProfesor()
+        || (isAuthenticated() && resource.data.alumnoId == request.auth.uid);
     }
 
     // ── movimientos ──────────────────────────────────────────

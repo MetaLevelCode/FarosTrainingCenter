@@ -594,3 +594,24 @@ export interface Notificacion {
   leida: boolean
   creadoEn: number
 }
+
+// ── rms/{id} ────────────────────────────────────────────
+// Marca máxima (RM) de un alumno en un ejercicio. Cada registro es
+// inmutable: una marca nueva es un doc nuevo, así el historial sale solo
+// y la marca vigente es la más reciente por ejercicio. Por ahora solo
+// peso (lb/kg); `tipo` deja lugar a marcas de tiempo (natación) sin
+// migrar datos.
+
+export type UnidadRm = 'lb' | 'kg'
+
+export interface MarcaRm {
+  id: string
+  alumnoId: string
+  ejercicio: string
+  tipo: 'peso'
+  valor: number
+  unidad: UnidadRm
+  fecha: number          // cuándo se logró la marca (ms)
+  registradoPor: string  // uid del alumno o del profesor que la cargó
+  creadoEn: number
+}

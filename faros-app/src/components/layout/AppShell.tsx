@@ -28,6 +28,7 @@ const NAV: Record<UserRole, NavItem[]> = {
     { label: 'Clases', href: '/dashboard/asistencia', icon: 'calendar_today' },
     { label: 'Plan Virtual', href: '/dashboard/virtual', icon: 'smart_display' },
     { label: 'Mensajes', href: '/dashboard/mensajes', icon: 'forum' },
+    { label: 'Mis RMs', href: '/dashboard/rms', icon: 'fitness_center' },
     { label: 'Ranking', href: '/dashboard/ranking', icon: 'leaderboard' },
     { label: 'Perfil', href: '/dashboard/perfil', icon: 'account_circle' },
   ],
