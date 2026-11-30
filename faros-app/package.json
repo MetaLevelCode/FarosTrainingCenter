@@ -16,7 +16,7 @@
     "firebase-admin": "^14.2.0",
     "heic-convert": "^2.1.0",
     "motion": "11.18.2",
-    "next": "^16.4.3",
+    "next": "^16.4.6",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "react-easy-crop": "^6.2.3",
@@ -36,7 +36,7 @@
     "@types/react": "19.0.7",
     "@types/react-dom": "19.0.3",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.4.3",
+    "eslint-config-next": "^16.4.6",
     "firebase-tools": "^15.34.1",
     "tailwindcss": "^4.3.2",
     "typescript": "5.7.3"
