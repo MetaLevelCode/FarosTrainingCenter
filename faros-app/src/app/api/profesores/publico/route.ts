@@ -14,10 +14,10 @@
 // ============================================================
 
 import { NextRequest, NextResponse } from 'next/server'
-import { getAdminDb } from '@/lib/admin'
+import { getAdminAuth, getAdminDb } from '@/lib/admin'
 import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { log } from '@/lib/logger'
-import { dowColombia, horaColombia, normalizarFranjas } from '@/lib/recurrencia'
+import { dowColombia, horaColombia, normalizarFranjas, esClasePersonalDelAlumno } from '@/lib/recurrencia'
 import type { FranjaDisponibilidad } from '@/lib/types'
 
 export const runtime = 'nodejs'
@@ -29,6 +29,21 @@ export async function GET(req: NextRequest) {
 
   try {
     const db = getAdminDb()
+
+    // Auth OPCIONAL: el wizard de /planes también se usa sin sesión. Con
+    // sesión válida, los horarios que la propia alumna ya tiene con el
+    // profesor (renovación) no se reportan como ocupados — se devuelven
+    // aparte en `propios` para que el wizard los preseleccione.
+    let alumnoUid: string | null = null
+    const token = req.headers.get('authorization')?.replace('Bearer ', '')
+    if (token) {
+      try {
+        alumnoUid = (await getAdminAuth().verifyIdToken(token)).uid
+      } catch {
+        alumnoUid = null // token vencido: se trata como visitante
+      }
+    }
+
     const snap = await db.collection('usuarios').where('rol', '==', 'profesor').get()
     const profesoresDocs = snap.docs.filter((doc) => doc.data().activo !== false)
 
@@ -45,26 +60,55 @@ export async function GET(req: NextRequest) {
       .get()
     const solsActivas = solSnap.docs.map((d) => d.data())
 
+    // Último horario ACEPTADO de la alumna: sirve para preseleccionar aunque
+    // sus clases futuras ya se hayan acabado (plan vencido hace unos días).
+    const franjasAceptadasPorProfesor = new Map<string, FranjaDisponibilidad[]>()
+    if (alumnoUid) {
+      const aceptadasSnap = await db.collection('solicitudes_personalizadas')
+        .where('alumnoId', '==', alumnoUid)
+        .where('estado', '==', 'aceptada')
+        .orderBy('respondidoEn', 'desc')
+        .limit(5)
+        .get()
+      aceptadasSnap.docs.forEach((d) => {
+        const sol = d.data()
+        if (!franjasAceptadasPorProfesor.has(sol.profesorId)) {
+          franjasAceptadasPorProfesor.set(sol.profesorId, normalizarFranjas(sol) as FranjaDisponibilidad[])
+        }
+      })
+    }
+
     const profesores = profesoresDocs.map((doc) => {
       const d = doc.data()
       const profId = doc.id
       const disponibilidad = (d.disponibilidadPersonal ?? []) as FranjaDisponibilidad[]
 
       const ocupadosSet = new Set<string>()
+      const propiosSet = new Set<string>()
       clasesActivas
         .filter((c) => c.instructor_id === profId)
         .forEach((c) => {
-          ocupadosSet.add(`${dowColombia(c.fecha_hora_inicio)}:${horaColombia(c.fecha_hora_inicio)}`)
+          const clave = `${dowColombia(c.fecha_hora_inicio)}:${horaColombia(c.fecha_hora_inicio)}`
+          if (alumnoUid && esClasePersonalDelAlumno(c, alumnoUid)) propiosSet.add(clave)
+          else ocupadosSet.add(clave)
         })
 
       solsActivas
         .filter((s) => s.profesorId === profId)
         .forEach((s) => {
-          const frs = normalizarFranjas(s)
-          frs.forEach((f) => {
-            ocupadosSet.add(`${f.dow}:${f.horaInicio}`)
+          const esPropia = !!alumnoUid && s.alumnoId === alumnoUid
+          normalizarFranjas(s).forEach((f) => {
+            const clave = `${f.dow}:${f.horaInicio}`
+            if (esPropia) propiosSet.add(clave)
+            else ocupadosSet.add(clave)
           })
         })
+
+      // Horario aceptado anterior: preferido, pero solo si nadie más lo tomó.
+      ;(franjasAceptadasPorProfesor.get(profId) ?? []).forEach((f) => {
+        const clave = `${f.dow}:${f.horaInicio}`
+        if (!ocupadosSet.has(clave)) propiosSet.add(clave)
+      })
 
       return {
         uid: profId,
@@ -73,6 +117,7 @@ export async function GET(req: NextRequest) {
         foto_perfil: d.foto_perfil ?? null,
         disponibilidadPersonal: disponibilidad,
         ocupados: Array.from(ocupadosSet),
+        propios: Array.from(propiosSet),
       }
     })
 

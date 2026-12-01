@@ -11,7 +11,7 @@ import { FieldValue } from 'firebase-admin/firestore'
 import { getAdminAuth, getAdminDb } from '@/lib/admin'
 import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { log } from '@/lib/logger'
-import { ocurrenciasSemanales, normalizarFranjas } from '@/lib/recurrencia'
+import { ocurrenciasSemanales, normalizarFranjas, esClasePersonalDelAlumno } from '@/lib/recurrencia'
 import { notifPayload } from '@/lib/notificaciones'
 import { canalGrupo } from '@/lib/mensajes'
 
@@ -130,6 +130,22 @@ export async function POST(
       ? `${profData.nombres ?? ''} ${profData.apellidos ?? ''}`.trim()
       : undefined
 
+    // Renovación con el mismo horario: las clases del periodo anterior siguen
+    // vigentes hasta que vence ese plan. No se duplican — se omiten las
+    // ocurrencias que el alumno ya tiene con este profesor a esa misma hora.
+    const existentesSnap = await db.collection('clases')
+      .where('instructor_id', '==', sol.profesorId)
+      .where('fecha_hora_inicio', '>=', ahora)
+      .where('fecha_hora_inicio', '<', hastaTs)
+      .orderBy('fecha_hora_inicio', 'desc')
+      .get()
+    const iniciosPropios = new Set<number>(
+      existentesSnap.docs
+        .map((d) => d.data())
+        .filter((c) => c.estado !== 'cancelada' && esClasePersonalDelAlumno(c, sol.alumnoId))
+        .map((c) => c.fecha_hora_inicio as number),
+    )
+
     const batch = db.batch()
     const nuevosIds: string[] = []
     const nombreClase = `Personalizada — ${sol.nombreAlumno ?? 'Alumno'}`
@@ -137,6 +153,7 @@ export async function POST(
     for (const f of franjas) {
       const ocurrencias = ocurrenciasSemanales(f.dow, f.horaInicio, f.horaFin, desde, hastaTs)
       for (const oc of ocurrencias) {
+        if (iniciosPropios.has(oc.inicio)) continue
         const claseRef = db.collection('clases').doc()
         batch.set(claseRef, {
           claseId: claseRef.id,

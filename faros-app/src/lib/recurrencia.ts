@@ -159,6 +159,23 @@ export function haySolape(aInicio: string, aFin: string, bInicio: string, bFin: 
   return aInicio < bFin && bInicio < aFin
 }
 
+/**
+ * ¿Es esta Clase una sesión personalizada que ya tiene el alumno?
+ *
+ * Al renovar, sus clases del periodo anterior siguen en el calendario del
+ * profesor (hasta que vence el plan) y ocupan justo el horario que el alumno
+ * quiere conservar. Esas clases NO deben contarse como "ocupado por otro" ni
+ * bloquear su propia renovación; solo cuentan las de otros alumnos o las
+ * grupales.
+ */
+export function esClasePersonalDelAlumno(
+  clase: { catalogo_codigo?: string; estudiantes_inscritos?: string[] },
+  alumnoId: string,
+): boolean {
+  return clase.catalogo_codigo === 'personalizada'
+    && (clase.estudiantes_inscritos ?? []).includes(alumnoId)
+}
+
 export interface Ocurrencia {
   inicio: number
   fin: number

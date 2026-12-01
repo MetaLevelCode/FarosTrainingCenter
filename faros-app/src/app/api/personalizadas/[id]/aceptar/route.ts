@@ -11,7 +11,7 @@ import { FieldValue } from 'firebase-admin/firestore'
 import { getAdminAuth, getAdminDb } from '@/lib/admin'
 import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { log } from '@/lib/logger'
-import { ocurrenciasSemanales, dowColombia, horaColombia, franjaContenida, haySolape, normalizarFranjas } from '@/lib/recurrencia'
+import { ocurrenciasSemanales, dowColombia, horaColombia, franjaContenida, haySolape, normalizarFranjas, esClasePersonalDelAlumno } from '@/lib/recurrencia'
 import { notifPayload } from '@/lib/notificaciones'
 import { canalGrupo } from '@/lib/mensajes'
 
@@ -98,9 +98,11 @@ export async function POST(
           .where('fecha_hora_inicio', '<', hasta)
           .orderBy('fecha_hora_inicio', 'desc')
         const clasesSnap = await tx.get(clasesQuery)
+        // Las clases personalizadas del propio alumno (periodo anterior aún
+        // vigente) no son choque: puede renovar el mismo horario.
         const clasesReales = clasesSnap.docs
           .map((d) => d.data())
-          .filter((c) => c.estado !== 'cancelada')
+          .filter((c) => c.estado !== 'cancelada' && !esClasePersonalDelAlumno(c, sol.alumnoId))
 
         for (const f of solFranjas) {
           const choque = clasesReales.some((c) => {
@@ -164,9 +166,17 @@ export async function POST(
         .where('fecha_hora_inicio', '<', hasta)
         .orderBy('fecha_hora_inicio', 'desc')
       const clasesSnap = await tx.get(clasesQuery)
-      const clasesReales = clasesSnap.docs
+      const clasesVigentes = clasesSnap.docs
         .map((d) => d.data())
         .filter((c) => c.estado !== 'cancelada')
+      // Las clases del propio alumno no son choque (puede conservar su
+      // horario), pero tampoco se vuelven a crear: se omiten abajo.
+      const clasesReales = clasesVigentes.filter((c) => !esClasePersonalDelAlumno(c, sol.alumnoId))
+      const iniciosPropios = new Set<number>(
+        clasesVigentes
+          .filter((c) => esClasePersonalDelAlumno(c, sol.alumnoId))
+          .map((c) => c.fecha_hora_inicio as number),
+      )
 
       for (const f of solFranjas) {
         const choque = clasesReales.some((c) => {
@@ -182,6 +192,7 @@ export async function POST(
       for (const f of solFranjas) {
         const ocurrencias = ocurrenciasSemanales(f.dow, f.horaInicio, f.horaFin, new Date(ahora), hasta)
         for (const oc of ocurrencias) {
+          if (iniciosPropios.has(oc.inicio)) continue
           const claseRef = db.collection('clases').doc()
           tx.set(claseRef, {
             claseId: claseRef.id,

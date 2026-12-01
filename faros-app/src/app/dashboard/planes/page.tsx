@@ -101,6 +101,9 @@ type ProfesorPersonal = {
   foto_perfil?: string | null
   franjas: FranjaDisponibilidad[]
   ocupados: string[]
+  // `${dow}:${hora}` que la alumna ya tiene con este profesor (clases del
+  // periodo anterior / último horario aceptado) — se preseleccionan al renovar.
+  propios: string[]
   slotsTotales: number
 }
 type FilaSlot = { franjaIdx: number; slot: string }
@@ -135,8 +138,29 @@ function inicializarFilas(profesor: ProfesorPersonal, n: number): FilaSlot[] {
   const diasUsados = new Set<number>()
   const filas: FilaSlot[] = []
 
+  // Renovación: primero se intenta conservar el horario que la alumna ya
+  // tenía con este profesor (siempre que siga libre y dentro de su disponibilidad).
+  const propios = new Set(profesor.propios ?? [])
+  const previos: { idx: number; slot: string }[] = []
+  profesor.franjas.forEach((f, idx) => {
+    slotsLibres(f, ocupados, usados).forEach((slot) => {
+      const clave = `${f.dow}:${slot}`
+      if (propios.has(clave) && !previos.some((p) => `${profesor.franjas[p.idx].dow}:${p.slot}` === clave)) {
+        previos.push({ idx, slot })
+      }
+    })
+  })
+
   for (let i = 0; i < n; i++) {
     let elegido: { idx: number; slot: string } | null = null
+    const previo = previos.shift()
+    if (previo) {
+      const f = profesor.franjas[previo.idx]
+      usados.add(`${f.dow}:${previo.slot}`)
+      diasUsados.add(f.dow)
+      filas.push({ franjaIdx: previo.idx, slot: previo.slot })
+      continue
+    }
     for (const soloDiaNuevo of [true, false]) {
       for (let idx = 0; idx < profesor.franjas.length && !elegido; idx++) {
         const f = profesor.franjas[idx]
@@ -353,11 +377,24 @@ export default function PlanesFlowPage() {
       .then((r) => r.json())
       .then((d) => setInscritosPorGrupo(d.inscritosPorGrupo ?? {}))
       .catch(() => {}) // silencioso — sin conteo, se asume el grupo abierto
+  }, [])
 
-    // Cargar profesores con franjas y ocupados calculados server-side
-    fetch('/api/profesores/publico')
-      .then((r) => r.json())
-      .then((d) => {
+  // Profesores con franjas y ocupados calculados server-side. Con sesión se
+  // envía el token: así el servidor no cuenta como "ocupadas" las clases que
+  // la propia alumna ya tiene (renovación) y devuelve su horario anterior
+  // en `propios` para preseleccionarlo.
+  useEffect(() => {
+    let cancelado = false
+    ;(async () => {
+      try {
+        const headers: Record<string, string> = {}
+        if (user?.uid) {
+          const { getAuth } = await import('firebase/auth')
+          const idToken = await getAuth().currentUser?.getIdToken()
+          if (idToken) headers.Authorization = `Bearer ${idToken}`
+        }
+        const d = await fetch('/api/profesores/publico', { headers }).then((r) => r.json())
+        if (cancelado) return
         const profs = (d.profesores ?? []) as Array<{
           uid: string
           nombres: string
@@ -365,6 +402,7 @@ export default function PlanesFlowPage() {
           foto_perfil?: string | null
           disponibilidadPersonal?: FranjaDisponibilidad[]
           ocupados?: string[]
+          propios?: string[]
         }>
         const lista: ProfesorPersonal[] = profs
           .map((u) => {
@@ -375,14 +413,18 @@ export default function PlanesFlowPage() {
               foto_perfil: u.foto_perfil ?? null,
               franjas,
               ocupados: u.ocupados ?? [],
+              propios: u.propios ?? [],
               slotsTotales: contarSlots(franjas),
             }
           })
           .filter((p) => p.franjas.length > 0)
         setProfesoresPersonal(lista)
-      })
-      .catch(() => {})
-  }, [])
+      } catch {
+        // silencioso — sin lista el wizard muestra el estado de carga
+      }
+    })()
+    return () => { cancelado = true }
+  }, [user?.uid])
 
   // Escucha solicitudes_personalizadas del usuario en tiempo real
   useEffect(() => {
@@ -676,7 +718,8 @@ export default function PlanesFlowPage() {
           personas: saved.personas ?? 1,
           direccion: saved.direccion,
           mensaje: saved.mensaje || null,
-          estado: 'pendiente',
+          estado: data.autoAceptada ? 'horario_aceptado' : 'pendiente',
+          transaccionId: data.transaccionId ?? null,
           monto: saved.monto,
           nombrePlan: saved.nombrePlan,
           creadoEn: Date.now(),
@@ -903,7 +946,8 @@ export default function PlanesFlowPage() {
           personas: sel.personas ?? 1,
           direccion: direccionHorario.trim(),
           mensaje: mensajeHorario.trim() || null,
-          estado: 'pendiente',
+          estado: data.autoAceptada ? 'horario_aceptado' : 'pendiente',
+          transaccionId: data.transaccionId ?? null,
           monto: precio.total,
           nombrePlan: resumen.titulo,
           creadoEn: Date.now(),

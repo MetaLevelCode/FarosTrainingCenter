@@ -18,7 +18,7 @@ import { getAdminAuth, getAdminDb } from '@/lib/admin'
 import { rateLimit, clientIp } from '@/lib/ratelimit'
 import { log } from '@/lib/logger'
 import {
-  DURACION_PERSONALIZADA_MIN, sumarMinutos, franjaContenida, haySolape, dowColombia, horaColombia, normalizarFranjas,
+  DURACION_PERSONALIZADA_MIN, sumarMinutos, franjaContenida, haySolape, dowColombia, horaColombia, normalizarFranjas, esClasePersonalDelAlumno,
 } from '@/lib/recurrencia'
 import { notifPayload } from '@/lib/notificaciones'
 import { suscripcionPersonal } from '@/lib/types'
@@ -111,6 +111,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Ya tienes una solicitud pendiente con este profesor' }, { status: 409 })
     }
 
+    // Renovación con el MISMO horario: si la alumna ya tenía este mismo
+    // horario aceptado por este profesor, no hace falta que el profesor lo
+    // vuelva a aceptar ni que ella repita el proceso — pasa directo al pago.
+    const claveFranjas = (frs: Array<{ dow?: number; horaInicio?: string }>) =>
+      frs.map((f) => `${f.dow}:${f.horaInicio}`).sort().join('|')
+    const aceptadasSnap = await db.collection('solicitudes_personalizadas')
+      .where('alumnoId', '==', uid)
+      .where('estado', '==', 'aceptada')
+      .orderBy('respondidoEn', 'desc')
+      .limit(10)
+      .get()
+    const claveSolicitada = claveFranjas(franjas)
+    const mismoHorarioAnterior = aceptadasSnap.docs.some((d) => {
+      const prev = d.data()
+      return prev.profesorId === profesorId && claveFranjas(normalizarFranjas(prev)) === claveSolicitada
+    })
+
     const resultado = await db.runTransaction(async (tx) => {
       const [alumnoSnap, profesorSnap] = await Promise.all([
         tx.get(db.collection('usuarios').doc(uid)),
@@ -197,9 +214,11 @@ export async function POST(req: NextRequest) {
         .where('fecha_hora_inicio', '<', hasta)
         .orderBy('fecha_hora_inicio', 'desc')
       const clasesSnap = await tx.get(clasesQuery)
+      // Las clases personalizadas del propio alumno (periodo anterior que
+      // sigue vigente) no cuentan como choque: puede renovar el mismo horario.
       const clasesReales = clasesSnap.docs
         .map((d) => d.data())
-        .filter((c) => c.estado !== 'cancelada')
+        .filter((c) => c.estado !== 'cancelada' && !esClasePersonalDelAlumno(c, uid))
 
       for (const f of franjas) {
         const choque = clasesReales.some((c) => {
@@ -214,6 +233,30 @@ export async function POST(req: NextRequest) {
       const nombreAlumno = `${alumno.nombres ?? ''} ${alumno.apellidos ?? ''}`.trim() || 'Alumno'
       const solRef = db.collection('solicitudes_personalizadas').doc()
       const now = Date.now()
+
+      // Solo en solicitudes previas al pago (con plan activo es un
+      // reagendamiento y el profesor sí debe aprobarlo).
+      const autoAceptar = mismoHorarioAnterior && !tieneSuscActiva
+      let transaccionId: string | null = null
+      if (autoAceptar) {
+        const txRef = db.collection('transacciones').doc()
+        transaccionId = txRef.id
+        tx.set(txRef, {
+          transaccionId: txRef.id,
+          usuarioId: uid,
+          nombre_usuario: nombreAlumno,
+          seleccion,
+          nombre_plan: nombrePlan,
+          solicitudId: solRef.id,
+          monto,
+          monto_disponible: true,
+          estado: 'pendiente',
+          comprobante_url: null,
+          fecha_solicitud: now,
+          creadoEn: now,
+        })
+      }
+
       tx.set(solRef, {
         solicitudId: solRef.id,
         alumnoId: uid,
@@ -224,15 +267,16 @@ export async function POST(req: NextRequest) {
         suscripcionId: suscripcionId ?? null,
         personas,
         grupoId: grupoId ?? null,
-        estado: 'pendiente',
+        estado: autoAceptar ? 'horario_aceptado' : 'pendiente',
         seleccion: seleccion ?? susc?.seleccion ?? null,
         monto,
         nombrePlan,
         mensaje,
         motivoRechazo: null,
         mensajeProfesor: null,
+        transaccionId,
         creadoEn: now,
-        respondidoEn: null,
+        respondidoEn: autoAceptar ? now : null,
         clasesGeneradas: [],
         rangoGeneradoHasta: null,
       })
@@ -241,13 +285,15 @@ export async function POST(req: NextRequest) {
       tx.set(notifRef, notifPayload({
         destinatarioId: profesorId,
         tipo: 'clase_solicitada',
-        titulo: 'Nueva solicitud de horario',
-        mensaje: `${nombreAlumno} solicitó horario para ${nombrePlan}.`,
+        titulo: autoAceptar ? 'Renovación con el mismo horario' : 'Nueva solicitud de horario',
+        mensaje: autoAceptar
+          ? `${nombreAlumno} renueva ${nombrePlan} con el mismo horario de siempre. No necesitas hacer nada.`
+          : `${nombreAlumno} solicitó horario para ${nombrePlan}.`,
         enlace: '/portal',
         actorId: uid,
       }))
 
-      return { ok: true as const, solicitudId: solRef.id }
+      return { ok: true as const, solicitudId: solRef.id, autoAceptada: autoAceptar, transaccionId }
     })
 
     if ('error' in resultado) {
@@ -255,7 +301,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: resultado.error }, { status: resultado.status as number })
     }
     log.info({ scope: 'personalizadas', event: 'solicitada', ip, uid, profesorId, solicitudId: resultado.solicitudId })
-    return NextResponse.json({ ok: true, solicitudId: resultado.solicitudId })
+    return NextResponse.json({
+      ok: true,
+      solicitudId: resultado.solicitudId,
+      autoAceptada: resultado.autoAceptada,
+      transaccionId: resultado.transaccionId,
+    })
   } catch (err: any) {
     if ((err?.code ?? '').startsWith('auth/')) {
       return NextResponse.json({ error: 'Token inválido o expirado' }, { status: 401 })

@@ -17,7 +17,7 @@ import { Card, Badge, Button, Spinner } from '@/components/ui'
 import { useAuth } from '@/contexts/AuthContext'
 import { getFirebase } from '@/lib/firebase'
 import {
-  DURACION_PERSONALIZADA_MIN, slotsDisponibles, sumarMinutos, dowColombia, horaColombia, normalizarFranjas,
+  DURACION_PERSONALIZADA_MIN, slotsDisponibles, sumarMinutos, dowColombia, horaColombia, normalizarFranjas, esClasePersonalDelAlumno,
 } from '@/lib/recurrencia'
 import { listaSuscripciones } from '@/lib/types'
 import { COMBINACIONES } from '@/lib/planes'
@@ -35,8 +35,12 @@ async function getIdToken(): Promise<string | null> {
   return (await getAuth().currentUser?.getIdToken()) ?? null
 }
 
-/** Set de `${dow}:${horaInicio}` ya cubiertos por una Clase real futura del profesor. */
-async function cargarOcupados(profesorId: string): Promise<Set<string>> {
+/**
+ * Set de `${dow}:${horaInicio}` ya cubiertos por una Clase real futura del
+ * profesor. Las clases personalizadas del propio alumno (`alumnoId`) no
+ * cuentan: es su horario actual y puede conservarlo al renovar.
+ */
+async function cargarOcupados(profesorId: string, alumnoId: string): Promise<Set<string>> {
   const [{ db }, { collection, query, where, orderBy, getDocs }] = await Promise.all([
     getFirebase(), import('firebase/firestore'),
   ])
@@ -52,6 +56,7 @@ async function cargarOcupados(profesorId: string): Promise<Set<string>> {
   snap.docs.forEach((d) => {
     const c = d.data()
     if (c.estado === 'cancelada') return
+    if (esClasePersonalDelAlumno(c, alumnoId)) return
     ocupados.add(`${dowColombia(c.fecha_hora_inicio)}:${horaColombia(c.fecha_hora_inicio)}`)
   })
   return ocupados
@@ -168,7 +173,7 @@ export function SolicitudPersonalizada() {
   async function elegirProfesor(uid: string, lista: Profesor[]) {
     setProfesorSel(uid)
     const profesor = lista.find((p) => p.uid === uid)
-    const ocupadosSet = await cargarOcupados(uid)
+    const ocupadosSet = await cargarOcupados(uid, user?.uid ?? '')
     setOcupados(ocupadosSet)
     setFilas(profesor ? inicializarFilas(profesor, ocupadosSet, franjasRequeridas) : [])
   }
