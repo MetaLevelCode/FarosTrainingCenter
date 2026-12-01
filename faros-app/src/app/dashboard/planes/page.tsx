@@ -665,6 +665,116 @@ export default function PlanesFlowPage() {
     }
   }
 
+  // ── Renovación automática del horario ──
+  // Si la alumna ya tuvo un horario ACEPTADO para este mismo plan (misma
+  // modalidad, frecuencia y personas), no se le pide elegir nada: al llegar
+  // al paso de horario se reenvía el mismo horario con el mismo profesor y
+  // el servidor lo acepta solo, así que pasa directo a pagar.
+  // undefined = todavía cargando · null = no tiene horario previo.
+  const [ultimaAceptada, setUltimaAceptada] = useState<SolicitudPersonalizadaFS | null | undefined>(undefined)
+  const [autoEstado, setAutoEstado] = useState<'idle' | 'corriendo' | 'hecho' | 'fallo'>('idle')
+
+  useEffect(() => {
+    if (!user?.uid) { setUltimaAceptada(null); return }
+    let cancelado = false
+    ;(async () => {
+      try {
+        const [{ db }, { collection, query, where, orderBy, limit, getDocs }] = await Promise.all([
+          getFirebase(), import('firebase/firestore'),
+        ])
+        const snap = await getDocs(query(
+          collection(db, 'solicitudes_personalizadas'),
+          where('alumnoId', '==', user.uid),
+          where('estado', '==', 'aceptada'),
+          orderBy('respondidoEn', 'desc'),
+          limit(5),
+        ))
+        if (cancelado) return
+        const docs = snap.docs.map((d) => {
+          const x = { id: d.id, ...d.data() } as SolicitudPersonalizadaFS
+          x.franjas = normalizarFranjas(x)
+          return x
+        })
+        setUltimaAceptada(docs.find((x) => (x.seleccion as any)?.tipo === 'personal') ?? null)
+      } catch {
+        if (!cancelado) setUltimaAceptada(null)
+      }
+    })()
+    return () => { cancelado = true }
+  }, [user?.uid])
+
+  const horarioPrevio = useMemo(() => {
+    const prev = ultimaAceptada?.seleccion as any
+    if (!ultimaAceptada || sel.tipo !== 'personal' || !prev || prev.tipo !== 'personal') return null
+    if (prev.personalId !== sel.personalId) return null
+    if ((prev.combinacionId ?? null) !== (sel.combinacionId ?? null)) return null
+    if ((prev.personas ?? 1) !== (sel.personas ?? 1)) return null
+    const franjas = ultimaAceptada.franjas ?? []
+    if (franjas.length === 0 || franjas.length !== (sel.week ?? 1)) return null
+    if (!ultimaAceptada.direccion?.trim()) return null
+    return { profesorId: ultimaAceptada.profesorId, franjas, direccion: ultimaAceptada.direccion.trim() }
+  }, [ultimaAceptada, sel.tipo, sel.personalId, sel.combinacionId, sel.personas, sel.week])
+
+  // Mientras se decide/ejecuta la renovación automática no se muestra el selector.
+  const renovandoHorario = stepKey === 'horario' && !!user && (
+    ultimaAceptada === undefined || (!!horarioPrevio && (autoEstado === 'idle' || autoEstado === 'corriendo'))
+  )
+
+  useEffect(() => {
+    if (stepKey !== 'horario' || !user || !horarioPrevio || autoEstado !== 'idle') return
+    if (profesoresPersonal.length === 0) return // espera la lista de profesores
+    setAutoEstado('corriendo')
+    ;(async () => {
+      const cargarManual = () => {
+        // No se pudo automático (profesora ya no disponible, horario tomado…):
+        // se cae al selector normal con su horario anterior preseleccionado.
+        setAutoEstado('fallo')
+        if (profesoresPersonal.some((p) => p.uid === horarioPrevio.profesorId)) {
+          elegirProfesorPersonal(horarioPrevio.profesorId)
+          setDireccionHorario(horarioPrevio.direccion)
+        }
+      }
+      try {
+        const { getAuth } = await import('firebase/auth')
+        const idToken = await getAuth().currentUser?.getIdToken()
+        if (!idToken) throw new Error('No autenticado')
+        const res = await fetch('/api/personalizadas/solicitar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+          body: JSON.stringify({
+            profesorId: horarioPrevio.profesorId,
+            franjas: horarioPrevio.franjas.map((f) => ({ dow: f.dow, horaInicio: f.horaInicio, horaFin: f.horaFin })),
+            direccion: horarioPrevio.direccion,
+            seleccion: sel,
+          }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok || !data.solicitudId) { cargarManual(); return }
+        setSolicitudPersonal({
+          id: data.solicitudId,
+          solicitudId: data.solicitudId,
+          alumnoId: user.uid,
+          nombreAlumno: displayName(user),
+          profesorId: horarioPrevio.profesorId,
+          franjas: horarioPrevio.franjas,
+          personas: sel.personas ?? 1,
+          direccion: horarioPrevio.direccion,
+          mensaje: null,
+          estado: data.autoAceptada ? 'horario_aceptado' : 'pendiente',
+          transaccionId: data.transaccionId ?? null,
+          monto: precio.total,
+          nombrePlan: resumen.titulo,
+          creadoEn: Date.now(),
+        })
+        setSolicitado(true)
+        setAutoEstado('hecho')
+      } catch {
+        cargarManual()
+      }
+    })()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stepKey, user, horarioPrevio, autoEstado, profesoresPersonal.length])
+
   // Ajustar filas si cambia la frecuencia seleccionada
   useEffect(() => {
     if (profesorSel && profesoresPersonal.length > 0) {
@@ -1926,7 +2036,18 @@ export default function PlanesFlowPage() {
             )}
 
             {/* PASO: HORARIO (personal) */}
-            {stepKey === 'horario' && (
+            {renovandoHorario && (
+              <div className="rounded-2xl border border-white/10 bg-white/5 p-10 text-center">
+                <Spinner size="md" />
+                <p className="font-display font-black text-white uppercase tracking-tight mt-4">
+                  Aplicando tu horario de siempre…
+                </p>
+                <p className="text-sm text-[var(--color-on-surface-variant)]/60 mt-1.5">
+                  No tienes que elegir nada: en un momento podrás pagar.
+                </p>
+              </div>
+            )}
+            {stepKey === 'horario' && !renovandoHorario && (
               <div className="space-y-8">
                 {/* 1. Selector de profesor */}
                 {!profesorSel ? (
