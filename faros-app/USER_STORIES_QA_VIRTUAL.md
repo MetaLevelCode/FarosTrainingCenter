@@ -235,7 +235,7 @@ Pasos:
 8. Como admin, `/admin/finanzas` → el movimiento de ingreso del plan quedó
    registrado con el nombre del alumno y su contexto
 
-**Estado:** 🔲 Pendiente
+**Estado:** ✅ Sin bugs
 
 **Notas / bugs:**
 - *Recorrido previo (2026-11-30, demo sin Storage, alumno C):* los pasos 1 a 7 salieron
@@ -272,7 +272,15 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Estado:** ◐ Parcial
+
+**Notas / bugs:**
+- Paso 1 (Alumno C): Bloqueado / no repetible; ya tenía plan activo de ZV1 y no se corrieron scripts de reset.
+- Paso 2 (Alumno D vencido): Aprobado; en rutas virtuales muestra "Tu Plan Virtual venció" y el botón "Renovar plan" sin datos internos.
+- Paso 3 (Alumno B): En el demo figura con plan virtual activo (`PLAN: VIRTUAL`), mostrando `/dashboard` y vista de plan virtual (con Ana Torres).
+- Paso 4 (Sin sesión): Sin sesión redirige a `/login` (sin `?next=/virtual` en la URL); al entrar con `vencido-d@faros-demo.test` accede al panel y en `/virtual` muestra plan vencido.
+- Paso 5 (Coach y Admin): `coach1` y `admin` muestran sus vistas de rol (clases y Panel Admin) y no la vista de alumno.
+
 
 ---
 
@@ -296,7 +304,13 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Estado:** ◐ Parcial
+
+**Notas / bugs:**
+- Mateo: Menú de zona (Panel, Mis tiempos, Ranking, Biblioteca, Mensajes, Rutina en video, Perfil), logo a `/virtual`, "Rutina en video" mantiene menú de zona y el ítem activo resalta.
+- Panel de Mateo: Muestra `VIRTUAL` (`ACTIVO`), `Vence el 28 de diciembre de 2026`, `Quedan 28 días` y `Tu entrenador: Ana Torres`; sin estado próximo a vencer ni "Renovar plan" en el seed actual.
+- Laura: En `/dashboard` muestra plan presencial sin redirigir; al entrar a `/virtual` cambia a la vista/menú de la zona.
+
 
 ---
 
@@ -320,10 +334,12 @@ Pasos (requiere que P1 ya haya cargado días — ver ZP1):
 7. Con red cortada (modo avión) al marcar: error visible, no queda marcado
    falsamente
 
-**Estado:** 🔲 Pendiente
+**Estado:** 🐛 Bugs encontrados (ver notas)
 
 **Notas / bugs:**
--
+
+- Paso 7 (sin red al marcar): Al hacer clic sin conexión no apareció ningún mensaje de error visible y [quedó marcado falsamente / no quedó marcado] en [Chrome / Opera / Opera GX] con la cuenta de prueba.
+
 
 ---
 
@@ -347,10 +363,11 @@ Pasos:
    vista tabla
 7. Navegar solo con teclado (Tab/Enter) por los días y los chips
 
-**Estado:** 🔲 Pendiente
+**Estado:** Sin bugs ✅
 
 **Notas / bugs:**
--
+- Sin bugs. Probado en Chrome (Mac) con virtual-a@faros-demo.test: el cronograma de 3 meses, la leyenda de colores por nivel, las flechas de cambio de mes, el chip "Hoy", el detalle al hacer clic en días con y sin entrenamiento, la vista tabla, la sección "Rendimiento" y la navegación con teclado funcionaron según lo esperado.
+
 
 ---
 
@@ -376,10 +393,15 @@ Pasos:
 7. Alumno D (vencido): puede ocultar/borrar sus marcas, pero **no** registrar
    nuevas ni publicar una privada (ver ZV2)
 
-**Estado:** 🔲 Pendiente
+- **Estado:** 🐛 Con bugs
 
 **Notas / bugs:**
--
+
+- **Paso 3 (Validación de tiempo absurdo):** Al ingresar `99:00.00` en 50 m muestra el error de formato `"Escribe el tiempo como 32.45 o 1:05.32 (minutos:segundos.centésimas)."` en lugar del mensaje esperado `"...demasiado lento..."`.
+- **Paso 4 (UI / Superposición):** La insignia amarilla `"MEJOR MARCA"` se superpone encima del interruptor y etiqueta `"En el ranking"` en la fila de la mejor marca, cortando el texto.
+- **Paso 6 (Borrado y ranking):** Al pulsar el botón de eliminar marca la borra directamente sin pedir diálogo de confirmación, y si la marca era pública sigue apareciendo en `/virtual/ranking` tras eliminarla.
+- **Paso 7 (Alumno D - plan vencido):** Muestra el aviso `"Tu plan venció"` bloqueando el registro de nuevas marcas y la publicación en ranking, permitiendo ocultar o borrar marcas existentes.
+
 
 ---
 
@@ -399,10 +421,13 @@ Pasos (requiere que al menos 2 alumnos con plan hayan publicado marcas):
 5. Empate de tiempos: gana quien la registró primero
 6. Alumno D (vencido) no puede ver el ranking (ver ZV2)
 
-**Estado:** 🔲 Pendiente
+- **Estado:** 🐛 Con bugs
 
 **Notas / bugs:**
--
+
+- **Pasos 1, 2, 5 y 6:** Funcionan correctamente (filtrado por estilo/distancia en podio y tabla, mensaje `"Nadie ha publicado una marca aquí"` en pruebas vacías, desempate dando prioridad a quien registró primero y bloqueo de acceso a `/virtual/ranking` para Alumno D con plan vencido).
+- **Pasos 3 y 4 (Visibilidad de marcas privadas en ranking):** Al apagar el switch de una marca pública (`30.00`) para ocultarla como privada, no desaparece del ranking y el usuario sigue figurando en 2.º lugar. Asimismo, al registrar una marca nueva como privada (sin marcar publicar), también se ve reflejada en el ranking.
+
 
 ---
 
@@ -419,10 +444,12 @@ Pasos:
    URL → se abre en pestaña nueva (`noopener`), sin romper la página
 4. Confirmar que el alumno **no** ve botones de crear, editar ni borrar
 
-**Estado:** 🔲 Pendiente
+**Estado:** ✅ Sin bugs
 
 **Notas / bugs:**
--
+
+- **Pasos 1 al 4:** Tarjetas con título, categoría y nivel; filtrado por `"Categoría"` y texto con mensaje `"No encontramos recursos"` sin resultados; animaciones nativas y enlaces/videos reproducidos dentro de la app sin romper la página; sin botones de crear, editar ni borrar para el alumno.
+
 
 ---
 
@@ -444,10 +471,13 @@ Pasos:
 6. En móvil/PWA (iOS), el teclado no debe tapar el campo de texto (ya hubo un
    bug así en E11)
 
-**Estado:** 🔲 Pendiente
+**Estado:** 🔄 En progreso 
 
 **Notas / bugs:**
--
+- **Pasos 1 al 4:** OK. Lista muestra chat privado con P1 y Aula Virtual con mensaje `"Elige una conversación."` al inicio; envío de mensaje a P1 funciona con burbuja, nombre y foto; Aula Virtual muestra avisos con `"Canal de anuncios: solo profesores y administradores pueden escribir."` sin input; cambio entre chats limpia la conversación anterior.
+- **Paso 5:** No aplica con los datos demo actuales: en `scripts/seed-demo.mjs` todos los alumnos con plan virtual (`demo-alumno-a`, `demo-alumno-b`, `demo-alumno-d`, `demo-rival-1` a `3`) tienen entrenador asignado (`demo-coach1` o `demo-coach2`).
+- **Paso 6:** No verificado en dispositivo físico (iPhone/Safari) porque al acceder por IP local en la red Wi-Fi la app se queda cargando (emuladores/backend apuntando a `localhost` bloquean el acceso externo). Pendiente validar teclado en despliegue o túnel HTTPS.
+
 
 ---
 
@@ -485,7 +515,16 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Paso 1:** En `coach1@faros-demo.test` el selector "Alumno" incluye también a Andrés Gómez, Daniela Ríos y Sofía Ramírez además de A y B.
+- **Paso 2:** Se creó el plan de entrenamiento en el calendario y pintó el día según el nivel de carga.
+- **Paso 3:** Permitió guardar con título largo (>120 caracteres) y valores altos en series (`40000x50`) sin bloquear ni mostrar error de validación.
+- **Paso 4:** Al elegir "Descanso" se ocultó el selector de carga y guardó el día sin carga.
+- **Paso 5:** Al editar un día ya marcado como realizado por el alumno, guardó y conservó el estado completado.
+- **Paso 6:** Repetir en 3 semanas funcionó y validó el rango permitido (`1–12`, rechazando `0` y `13`).
+- **Paso 7:** Borrar un día pidió confirmación y al confirmar eliminó el día mostrando `"Día borrado."`.
+- **Paso 8:** Como Alumno A (`virtual-a@faros-demo.test`) se mostraron los datos cargados en su vista.
+- **Paso 9:** Como P2 (`coach2@faros-demo.test`) no se mostraron ni cargaron planes de Alumno A.
+
 
 ---
 
@@ -505,10 +544,16 @@ Pasos:
 6. Cualquier profesor/admin puede editar recursos creados por otro (la
    biblioteca es compartida)
 
-**Estado:** 🔲 Pendiente
+**Estado:** ✅ Sin bugs
 
 **Notas / bugs:**
--
+- **Paso 1:** En `/virtual/biblioteca` como `coach1@faros-demo.test` se muestran los controles para crear, editar y borrar recursos.
+- **Paso 2:** Se crearon los recursos de tipo **Enlace** (`VIRAJE ESPALDA PASO A PASO`) y **Animación** (`ESPALDA NADADO`), y ambos aparecieron visibles para el alumno (`virtual-a@faros-demo.test`).
+- **Paso 3:** Al dejar el título vacío bloqueó el guardado solicitando ingresar un título.
+- **Paso 4:** Al editar e intentar dejar el título vacío exigió título; se completó la edición y borrado con confirmación.
+- **Paso 5:** Las animaciones incluidas (ej. `RESPIRACIÓN BILATERAL CADA 3 BRAZADAS`) no muestran opciones para editar ni borrar.
+- **Paso 6:** Con `coach2@faros-demo.test` se pudo editar recursos creados previamente y demás elementos compartidos de la biblioteca.
+
 
 ---
 
@@ -530,7 +575,13 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+
+- **Paso 1:** En `/portal/virtual/mensajes` como `coach1@faros-demo.test` se muestra el Aula Virtual y chats privados, listando también otros usuarios además de A y B (Andrés Gómez, Daniela Ríos, Laura Pardo y Sofía Ramírez).
+- **Paso 2:** El aviso publicado en el Aula Virtual desde `coach1@faros-demo.test` sí apareció en la cuenta del alumno (`virtual-a@faros-demo.test`). *(Validación con cuentas C/D o planes vencidos pendiente).*
+- **Paso 3:** En la vista de mensajes/chats de `coach1@faros-demo.test` se mostró `"Aún no tienes conversaciones."` al intentar gestionar el chat privado con el alumno, quedando el envío/recepción privada sin poder completarse.
+- **Paso 4:** Pendiente de probar por falta de credencial de administrador en esta sesión.
+- **Paso 5:** Como alumno (`virtual-a@faros-demo.test`) no hay campo de texto para publicar en el Aula Virtual; solo permite ver el aula y el chat con la coach.
+
 
 ---
 
@@ -552,7 +603,10 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Paso 1:** Con `admin@faros-demo.test` en Zona Virtual -> Planificador, el selector lista a todos los alumnos virtuales de cualquier profesor.
+- **Paso 2:** Planificar un día para un alumno de P1 (`coach1@faros-demo.test`) refleja el mismo contenido en el alumno y en el planificador de P1.
+- **Paso 3:** Como admin se pudo editar y borrar un día creado por P1.
+- **Paso 4:** En la vista de admin se siguen mostrando videos anteriores y rutinas de ejercicios en lugar de excluir "Rutinas en video" de esta sección (debe gestionarse en `/admin/planes`).
 
 ---
 
@@ -575,10 +629,15 @@ Pasos:
    al entrar a la zona debe repararse solo (una pantalla de carga breve,
    luego contenido normal; sin quedarse atascado)
 
-**Estado:** 🔲 Pendiente
+**Estado:** 🔲 Pendiente› (Pasos 5–6 sin flujo de prueba en demo)
 
 **Notas / bugs:**
--
+- **Paso 1:** Abierta la ficha de virtual-a@faros-demo.test en /admin/usuarios con su plan Virtual activo.
+- **Paso 2:** Extender el vencimiento al 28 de enero de 2027 desde administración se reflejó en la vista del alumno.
+- **Paso 3:** Al vencer el plan desde administración, Mateo vio ESTADO: Vencido, 0 sesiones restantes y el aviso TU PLAN ESTÁ VENCIDO.
+- **Paso 4:** Al asignar fecha futura (28 DE ENERO DE 2027), en Asistencia aparece PLAN ACTIVO con la nueva fecha, pero la insignia sigue en VENCIDO y muestra 0 SESIONES RESTANTES (desfase de estado/contador).
+- **Pasos 5 y 6:** Sin flujo disponible en el entorno demo (localhost:3000 / scripts/seed-demo.mjs) para aprobar un segundo plan virtual ni simular un registro legado sin accesoVirtual.
+
 
 ---
 
@@ -611,8 +670,12 @@ Pasos (con DevTools como el alumno indicado; Firestore debe responder
 
 **Estado:** 🔲 Pendiente (el punto 8 ya pasa: 399/399 el 2026-11-30)
 
-**Notas / bugs:**
--
+**Notas / bugs:** 
+  - `npm run test:rules`: 399/399 pruebas aprobadas.
+  - **Alumno C (`demo-alumno-c`, sin plan):** Escritura en `virtual_tiempos` denegada (`403 PERMISSION_DENIED`). Lectura directa por REST API en `virtual_recursos` y `mensajes/aula:virtual/items` respondió `200 OK`.
+  - **Alumno A (`demo-alumno-a`):** Todas las operaciones restringidas denegadas con `403 PERMISSION_DENIED` (auto-asignar `accesoVirtual`, crear marca con nombre/tiempo inválido, editar `tiempoCs`, leer entrenamiento de otro alumno, editar `titulo` propio, escribir en `mensajes/aula:virtual/items` y enviar mensajes con `autorRol: 'entrenador'`).
+  - **Profesor P2 (`demo-coach2`):** Todas las operaciones restringidas denegadas con `403 PERMISSION_DENIED` (leer y editar entrenamientos de `demo-alumno-a` asignado a `demo-coach1`, y publicar recurso con URL `javascript:alert(1)`).
+
 
 ---
 
@@ -630,10 +693,15 @@ Pasos (celular real o emulación 375 px, y la PWA instalada):
    carga anunciados, vistas "tabla" como alternativa a calendario y gráficas
 5. Sin conexión: el panel muestra error en vez de quedarse cargando
 
-**Estado:** 🔲 Pendiente
+**Estado:** 🔄 En progreso
 
 **Notas / bugs:**
--
+
+- **Desbordes y tamaño táctil (375 px):** Se detectaron 4 elementos que superan los 375 px de ancho (`div.absolute.-top-24.-right-16.w-80.h-80`, `img.object-cover` y 2 contenedores con `will-change-transform`) y 1 botón menor a 44 px (`button.w-9.h-9`, 36x36 px). Visualmente, en pantalla de 375 px el banner "Instala Faros" recorta el botón amarillo de instalar hacia el borde derecho y el botón flotante amarillo se solapa parcialmente con el botón `RENOVAR PLAN`.
+- **Formularios y chat (Pasos 2 y 3):** No aplicables en la vista actual debido a que la cuenta de prueba (`demo-alumno-a`) presenta el plan en estado vencido.
+- **Teclado y vista tabla (Paso 4):** La navegación con la tecla `Tab` recorre correctamente todos los elementos interactivos; calendario activo, gráficas y vistas "tabla" no están visibles en la vista de plan vencido.
+- **Sin conexión (Paso 5):** Al activar modo `Offline` en DevTools y recargar, el navegador muestra la pantalla nativa de error (`ERR_INTERNET_DISCONNECTED`) en lugar de un aviso o estado offline propio de la aplicación.
+
 
 ---
 
@@ -674,7 +742,14 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Finanzas y aprobación de pago (Pasos 1 y 2):** La lista de movimientos, el filtro por mes, el desglose con datos/contexto del alumno y la exportación a Excel funcionan correctamente. Al aprobar el pago pendiente (`Plan Virtual` de Laura Pardo), el movimiento queda registrado como `Plan Virtual — Laura Pardo` con la fecha del comprobante (`2 de dic`) y datos del alumno.
+- **Renovación en un clic (Paso 3):** En `/dashboard/planes`, el plan presencial vigente con sesiones disponibles no permite renovación anticipada, mientras que el plan vencido habilita el botón `RENOVAR MISMO PLAN` y genera la solicitud correctamente.
+- **Subir comprobante (Paso 4):** Al intentar adjuntar la imagen del comprobante desde `http://localhost:3000` (`SubirComprobante.tsx:112`), la petición a Firebase Storage (`firebasestorage.googleapis.com/v0/b/faros-demo-30d17.firebasestorage...`) es bloqueada por política CORS (`net::ERR_FAILED`), dejando la carga detenida en `ENVIANDO... 0%`.
+- **Lab 3D y mensajería (Pasos 5 y 6):** Tanto `/lab` como `/dashboard/lab` cargan el modelo 3D sin errores de `blob:` ni de CSP en consola. En `/dashboard/mensajes` no aparece el canal de Aula Virtual (muestra estado vacío en la cuenta demo).
+- **Menú sin sesión y Admin → Usuarios (Pasos 7 y 8):** En la landing pública aparecen el botón `INICIAR SESIÓN` y el logo apuntando a `/`. En `/admin/usuarios`, la búsqueda por cédula y sin tildes (`julian` → `Julián Castro`) filtra correctamente sin errores en consola.
+- **SEO (Paso 9):** `/sitemap.xml` genera el XML válido y el enlace de WhatsApp en el pie de página abre correctamente el contacto configurado (`MetaLevel Code`), pero `/robots.txt` devuelve `404 This page could not be found`.
+- **Consola del navegador (Paso 10):** Sin errores rojos en las vistas navegadas, a excepción del bloqueo CORS en Firebase Storage al subir comprobante desde `localhost:3000`.
+
 
 ---
 
@@ -702,7 +777,12 @@ Pasos:
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Estado vacío y registro (Pasos 1 y 2):** En `/dashboard/rms` sin marcas se muestra el mensaje `"Aún no hay RMs registrados. Agrega el primero arriba y verás tu tabla de porcentajes."`. Al registrar un RM (probado con `Snatch` y con `Otro...` → `ESPALDA NADADO` con `100 kg`), se muestra la tarjeta con la marca vigente.
+- **Validaciones (Paso 3):** El formulario valida entradas inválidas (por ejemplo, muestra `"Ingresa un peso mayor a 0."` al intentar guardar sin un peso válido).
+- **Cálculo rápido y tabla de porcentajes (Paso 4):** El porcentaje en `Cálculo rápido` es editable (probado con `70` y `82.5`) mostrando carga en la unidad del RM y su equivalente en la otra unidad (`kg` / `lb`), y la tabla de `Porcentajes de carga` calcula de `5` en `5` con redondeo a `0,5`.
+- **Evolución, historial y eliminación (Pasos 5 y 6):** Al registrar otra marca del mismo ejercicio con fecha posterior (`02/12/2026`), se actualiza la tarjeta y la evolución/historial; al eliminar con confirmación, vuelve al estado anterior sin errores.
+- **Aislamiento entre alumnos (Paso 7):** Verificado en `/dashboard/rms` desde la sesión de alumno; queda pendiente probar el cruce entre dos cuentas de alumno distintas si no se cuenta con credenciales de una segunda cuenta activa en el entorno local.
+
 
 ---
 
@@ -718,10 +798,14 @@ Pasos:
    encontrado"
 4. Borrar un RM del alumno desde el panel
 
-**Estado:** 🔲 Pendiente
+**Estado:** ✅ Sin bugs 
 
 **Notas / bugs:**
--
+- **Listado y vista de estudiante (Paso 1):** En `/portal/alumnos` aparece la columna `"RMs"` con el enlace `"Ver"` por alumno, redirigiendo a `/portal/alumnos/<uid>` (probado con `demo-alumno-b` / Laura Pardo) con su nombre y el botón `"← ESTUDIANTES"` para volver.
+- **Carga de RM y visibilidad en alumno (Paso 2):** Al registrar un RM desde el panel (`Snatch`, `100 kg`), el estudiante lo visualiza correctamente en `/dashboard/rms` con su tabla de porcentajes.
+- **Manejo de UID inválido (Paso 3):** Al navegar a `/portal/alumnos/no-existe-123`, la vista muestra correctamente `"ESTUDIANTE NO ENCONTRADO"` sin errores en consola.
+- **Eliminación desde el panel (Paso 4):** Se elimina el RM del estudiante desde `/portal/alumnos/demo-alumno-b` sin inconvenientes.
+
 
 ---
 
@@ -743,6 +827,9 @@ Pasos (en `/portal/perfil` y en `/admin/usuarios` → profesor → disponibilida
 **Estado:** 🔲 Pendiente
 
 **Notas / bugs:**
--
+- **Franja sin agregar y guardado automático (Pasos 1 y 2):** Al seleccionar día y horario sin pulsar `"Agregar"`, se muestra el aviso `"Tienes una franja sin agregar…"`; al pulsar `"Guardar"` directamente, la franja se incluye, se persiste correctamente y el aviso desaparece (verificado en `/portal/perfil` y `/admin/usuarios`).
+- **Validaciones de rango horario y solapamiento (Paso 3):** Al ingresar una hora de inicio posterior a la de fin (probado con `10:00 AM` a `08:00 AM`) o solapada con otra franja existente, muestra el mensaje de error correspondiente y bloquea el guardado. *(Nota menor de UX: el control nativo de hora en formato 12h AM/PM limita la entrada directa de valores mayores a `12`).*
+- **Estado vacío y limpieza de franjas previas (Pasos 4 y 5):** Se permite eliminar todas las franjas guardadas previamente y guardar la disponibilidad vacía; cuando no existen franjas previas ni pendientes, se muestra el aviso `"Aún no hay ninguna franja…"` evitando guardados vacíos accidentales.
+
 
 ---
