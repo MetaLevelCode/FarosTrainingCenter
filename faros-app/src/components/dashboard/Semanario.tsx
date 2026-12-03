@@ -192,7 +192,7 @@ function BannerFase({
               : 'Solicita un plan para empezar a reservar tus clases.'}
           </p>
         </div>
-        <Link href="/dashboard/planes" className="shrink-0 w-full sm:w-auto">
+        <Link href={hayPlan ? '/dashboard/renovar' : '/dashboard/planes'} className="shrink-0 w-full sm:w-auto">
           <Button size="lg" fullWidth>{hayPlan ? 'Renovar plan' : 'Solicitar plan'}</Button>
         </Link>
       </div>

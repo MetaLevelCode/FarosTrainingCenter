@@ -113,7 +113,7 @@ export default function DashboardPage() {
   // atención primero (vence más pronto) y el resto se lista compacto
   // debajo del hero, sin rediseñar cada widget que ya asumía "el" plan.
   const planes = listaSuscripciones(user)
-  const susc = [...planes].sort((a, b) => a.fechaVencimiento - b.fechaVencimiento)[0] ?? user?.suscripcionActiva
+  const susc = planes[0] ?? null
   const otrosPlanes = planes.filter((p) => p.suscripcionId !== susc?.suscripcionId)
   // tasaAsistencia se guarda como fracción (0-1) — a porcentaje para mostrar.
   const tasa = Math.round((user?.estadisticas?.tasaAsistencia ?? 0) * 100)
@@ -519,7 +519,7 @@ export default function DashboardPage() {
         {txPendiente && (!solicitudPersonal || solicitudPersonal.estado !== 'horario_aceptado' || !!txPendiente.comprobante_url) && (
           <Reveal delay={0.05}>
             <Link
-              href="/dashboard/planes"
+              href={txPendiente.renovacion ? '/dashboard/renovar' : '/dashboard/planes'}
               className={`block rounded-2xl border p-5 transition-colors duration-200 ${
                 txPendiente.comprobante_url
                   ? 'border-white/15 bg-white/[0.03] hover:border-white/25'
@@ -871,9 +871,23 @@ export default function DashboardPage() {
                     No tienes un plan activo. Solicita uno al administrador.
                   </p>
                 )}
-                <Link href="/dashboard/planes">
-                  <Button variant="outline" size="md" fullWidth>{susc ? 'Ver mis planes' : 'Solicitar plan'}</Button>
-                </Link>
+                {susc ? (
+                  <div className="space-y-2.5">
+                    <Link href={`/dashboard/renovar?susc=${susc.suscripcionId}`} className="block">
+                      <Button variant={susc.estado === 'activa' ? 'outline' : 'primary'} size="md" fullWidth>
+                        <span className="material-symbols-outlined text-[16px]">autorenew</span>
+                        Renovar plan
+                      </Button>
+                    </Link>
+                    <Link href="/dashboard/planes" className="block">
+                      <Button variant="ghost" size="sm" fullWidth>Ver detalle de mis planes</Button>
+                    </Link>
+                  </div>
+                ) : (
+                  <Link href="/dashboard/planes">
+                    <Button variant="outline" size="md" fullWidth>Solicitar plan</Button>
+                  </Link>
+                )}
               </Card>
             </Reveal>
 

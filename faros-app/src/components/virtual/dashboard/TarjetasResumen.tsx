@@ -107,7 +107,7 @@ export function TarjetaSuscripcion({ suscripcion, coach, hoy }: {
 
       {dias <= 7 && (
         <div className="mt-5">
-          <BotonLink href="/dashboard/planes" variante="ghost">Renovar plan</BotonLink>
+          <BotonLink href="/dashboard/renovar" variante="ghost">Renovar plan</BotonLink>
         </div>
       )}
     </Card>

@@ -16,7 +16,7 @@
 // ============================================================
 
 import type { PlanAsignado } from './planes'
-import type { SuscripcionActiva, Transaccion } from './types'
+import { esSuscripcionVigente, type SuscripcionActiva, type Transaccion } from './types'
 
 /**
  * Fase del estudiante en el ciclo de matrícula. Se define aquí y no se
@@ -42,8 +42,7 @@ export function faseDeSuscripcion(
   susc: SuscripcionActiva | null | undefined,
   transaccion?: Pick<Transaccion, 'estado'> | null,
 ): Fase {
-  if (susc && susc.estado === 'activa') return 'activo'
-  if (susc && susc.estado === 'vencida') return 'vencido'
+  if (susc && esSuscripcionVigente(susc)) return 'activo'
   if (transaccion?.estado === 'pendiente') return 'pendiente'
   return 'vencido'
 }

@@ -297,10 +297,11 @@ export async function aprobarTransaccion(
   adminUid: string,
   opts?: { montoOverride?: number; diasOverride?: number; fechaVencimientoOverride?: number },
 ): Promise<void> {
-  const [{ db }, { doc, collection, runTransaction }] = await Promise.all([
+  const [{ db }, { doc, collection, runTransaction, deleteField }] = await Promise.all([
     getFirebase(), import('firebase/firestore'),
   ])
   const { sesionesDelPlan, duracionDiasDelPlan, resumenPlan, PERSONALES } = await import('./planes')
+  const { claveModalidadActiva, vencimientoSuscripcionMs } = await import('./types')
   const { calcularAccesoVirtual } = await import('./virtual/acceso')
 
   let selAprobada: import('./planes').SeleccionPlan | undefined
@@ -332,9 +333,8 @@ export async function aprobarTransaccion(
       if (planSnap.exists()) plantilla = planSnap.data() as PlantillaData
     }
 
-    const sesiones = plantilla?.sesiones_incluidas ?? sesionesDelPlan(sel)
+    const sesionesBase = plantilla?.sesiones_incluidas ?? sesionesDelPlan(sel)
     const dias = opts?.diasOverride ?? plantilla?.duracion_dias ?? duracionDiasDelPlan(sel)
-    const fechaVencimiento = opts?.fechaVencimientoOverride ?? (now + dias * 86_400_000)
     const monto = Number.isFinite(opts?.montoOverride) ? (opts!.montoOverride as number) : t.monto
     const resumen = resumenPlan(sel)
     const nombrePlan = plantilla?.nombre ?? t.nombre_plan ?? resumen.titulo
@@ -375,15 +375,9 @@ export async function aprobarTransaccion(
     let grupoRef: ReturnType<typeof doc> | null = null
     let grupoEsNuevo = false
 
+    const entradasActuales: Record<string, any> = usuarioActual?.suscripcionesActivas ?? {}
+
     if (esPlanGrupal) {
-      // Busca primero en suscripcionesActivas (múltiples planes) una
-      // entrada de la MISMA sub-modalidad (tipo+personalId, o vacaciones)
-      // de la que el usuario ya es jefe — así una renovación de, ej.,
-      // "Familia" reutiliza el grupo de Familia sin importar que también
-      // tenga activo otro plan personal distinto (ej. natación + AFP).
-      // Fallback al campo legacy suscripcionActiva mientras el mapa
-      // nuevo no esté poblado para todos los usuarios (ver migración).
-      const entradasActuales: Record<string, any> = usuarioActual?.suscripcionesActivas ?? {}
       const mismaSubModalidad = Object.values(entradasActuales).find((s: any) =>
         s?.esJefeGrupo && s?.grupoId
         && (sel.tipo === 'vacaciones' ? s.tipo === 'vacaciones' : (s.tipo === 'personal' && s.personalId === sel.personalId)))
@@ -391,8 +385,6 @@ export async function aprobarTransaccion(
         ? (mismaSubModalidad as any).grupoId
         : (usuarioActual?.suscripcionActiva?.esJefeGrupo ? usuarioActual.suscripcionActiva.grupoId : null)
 
-      // Reutiliza el grupo si ya era jefe de uno (renovación) — así no se
-      // pierde a los miembros ya inscritos ni se les cambia el código.
       if (grupoIdActual) {
         const existenteRef = doc(db, 'grupos_personalizados', grupoIdActual)
         const existenteSnap = await tx.get(existenteRef)
@@ -400,8 +392,6 @@ export async function aprobarTransaccion(
       }
 
       if (!grupoRef) {
-        // Colisión prácticamente imposible (32^6 combinaciones), pero se
-        // revalida igual antes de reservar el código.
         for (let intento = 0; intento < 5; intento++) {
           const candidatoRef = doc(db, 'grupos_personalizados', generarCodigoGrupo())
           const candidatoSnap = await tx.get(candidatoRef)
@@ -415,8 +405,88 @@ export async function aprobarTransaccion(
       }
     }
 
-    // 1. Crear suscripción
+    // Detectar suscripciones previas de esta misma modalidad (o la indicada en
+    // t.suscripcionRenovadaId) ANTES de cualquier escritura para:
+    //  1) extender la fecha de vencimiento sin perder días vigentes restantes,
+    //  2) arrastrar sesiones vigentes si aún no había vencido, y
+    //  3) cerrar/reemplazar la entrada vieja en suscripcionesActivas sin dejar duplicados.
+    const claveNueva = claveModalidadActiva({
+      tipo: sel.tipo ?? undefined,
+      personalId: sel.tipo === 'personal' ? sel.personalId : null,
+      combinacionId: sel.tipo === 'personal' ? sel.combinacionId : null,
+      grupoId: grupoRef?.id ?? (sel.tipo === 'grupal' || sel.tipo === 'conjunto' ? sel.grupoId : null),
+      planId: t.planId ?? '',
+      nombrePlan,
+    })
+
+    const idsPreviosSet = new Set<string>()
+    if (t.suscripcionRenovadaId) idsPreviosSet.add(t.suscripcionRenovadaId)
+    for (const [idPrev, entry] of Object.entries(entradasActuales)) {
+      if (!entry) continue
+      const claveEntry = claveModalidadActiva({
+        tipo: entry.tipo,
+        personalId: entry.personalId ?? null,
+        combinacionId: entry.combinacionId ?? null,
+        grupoId: entry.grupoId ?? null,
+        planId: entry.planId ?? '',
+        nombrePlan: entry.nombrePlan ?? '',
+      })
+      if (claveEntry === claveNueva) idsPreviosSet.add(idPrev)
+    }
+    if (usuarioActual?.suscripcionActiva?.suscripcionId) {
+      const leg = usuarioActual.suscripcionActiva
+      const claveLeg = claveModalidadActiva({
+        tipo: leg.tipo,
+        personalId: leg.personalId ?? null,
+        combinacionId: leg.combinacionId ?? null,
+        grupoId: leg.grupoId ?? null,
+        planId: leg.planId ?? '',
+        nombrePlan: leg.nombrePlan ?? '',
+      })
+      if (claveLeg === claveNueva) idsPreviosSet.add(leg.suscripcionId)
+    }
+
+    const idsPrevios = [...idsPreviosSet]
+    const prevSnaps = await Promise.all(idsPrevios.map((idPrev) => tx.get(doc(db, 'suscripciones', idPrev))))
+
+    let maxVencimientoPrevio = 0
+    let sesionesVigentesPrevias = 0
+    for (const idPrev of idsPrevios) {
+      const mem = entradasActuales[idPrev]
+      if (mem) {
+        const vMs = vencimientoSuscripcionMs(mem.fechaVencimiento)
+        if (vMs > maxVencimientoPrevio) maxVencimientoPrevio = vMs
+      }
+    }
+    for (const pSnap of prevSnaps) {
+      if (!pSnap.exists()) continue
+      const pData = pSnap.data()
+      if (pData.estado === 'cancelada') continue
+      const vMs = vencimientoSuscripcionMs(pData.fecha_vencimiento)
+      if (vMs > maxVencimientoPrevio) maxVencimientoPrevio = vMs
+      if (pData.estado === 'activa' && vMs > now) {
+        sesionesVigentesPrevias = Math.max(sesionesVigentesPrevias, Number(pData.sesiones_restantes) || 0)
+      }
+    }
+
+    const esRenovacionEfectiva = Boolean(t.renovacion || idsPrevios.length > 0)
+    const baseVencimiento = maxVencimientoPrevio > now ? maxVencimientoPrevio : now
+    const fechaVencimiento = opts?.fechaVencimientoOverride ?? (baseVencimiento + dias * 86_400_000)
+    const sesionesExtra = (sel.tipo !== 'virtual' && maxVencimientoPrevio > now) ? sesionesVigentesPrevias : 0
+    const sesiones = sesionesBase + sesionesExtra
+
+    // 1. Crear suscripción (y cerrar las previas de la misma modalidad)
     const suscRef = doc(collection(db, 'suscripciones'))
+    for (const pSnap of prevSnaps) {
+      if (pSnap.exists() && pSnap.data().estado === 'activa') {
+        tx.update(pSnap.ref, {
+          estado: 'vencida',
+          renovadaPor: suscRef.id,
+          actualizadoEn: now,
+        })
+      }
+    }
+
     tx.set(suscRef, {
       suscripcionId: suscRef.id,
       usuarioId: t.usuarioId,
@@ -430,6 +500,7 @@ export async function aprobarTransaccion(
       seleccion: sel,
       monto_pagado: monto,
       grupoId: grupoRef?.id ?? null,
+      ...(esRenovacionEfectiva ? { renovacion: true } : {}),
       creadoEn: now,
     })
 
@@ -443,8 +514,6 @@ export async function aprobarTransaccion(
           tipo: sel.tipo === 'vacaciones' ? 'vacaciones' : 'personal',
           personalId: sel.tipo === 'personal' ? sel.personalId : null,
           personasMax: personasMaxGrupo,
-          // Firestore (SDK cliente) rechaza `undefined` explícito — se arma
-          // el objeto condicionalmente en vez de poner `ninos: undefined`.
           miembros: [
             sel.tipo === 'vacaciones'
               ? { uid: t.usuarioId, nombre: t.nombre_usuario ?? '', ninos: sel.ninos }
@@ -479,16 +548,9 @@ export async function aprobarTransaccion(
       suscripcionCreada: { suscripcionId: suscRef.id, fechaActivacion: now },
     })
 
-    // 3. Actualizar usuario.suscripcionActiva/suscripcionesActivas —
-    // tipo/personalId/combinacionId/personas denormalizados desde la
-    // selección para que el dashboard del alumno sepa si su plan es
-    // personalizado sin un fetch aparte.
-    // Dual-write en transición: suscripcionActiva (legacy, un solo plan,
-    // SE SOBRESCRIBE) se mantiene por compatibilidad mientras el resto
-    // del código no haya migrado a suscripcionesActivas (mapa, ADITIVO
-    // por suscripcionId — nunca pisa otros planes activos del usuario,
-    // ej. natación personalizada + actividad física a la vez). Ver
-    // PLAN de refactor — este write legacy se retira en Release 4.
+    // 3. Actualizar usuario.suscripcionActiva/suscripcionesActivas reemplazando
+    // cualquier periodo viejo de esta misma modalidad para no acumular duplicados.
+    const grupoIdDenorm = grupoRef?.id ?? ((sel.tipo === 'grupal' || sel.tipo === 'conjunto') ? sel.grupoId : null)
     const entradaSuscripcion = {
       suscripcionId: suscRef.id,
       planId: t.planId ?? '',
@@ -496,23 +558,35 @@ export async function aprobarTransaccion(
       sesionesRestantes: sesiones,
       sesionesCompradas: sesiones,
       fechaVencimiento,
-      estado: 'activa',
+      estado: 'activa' as const,
       tipo: sel.tipo,
       combinacionId: sel.tipo === 'personal' ? sel.combinacionId : null,
       personalId: sel.tipo === 'personal' ? sel.personalId : null,
       personas: sel.tipo === 'personal' ? sel.personas : null,
       week: sel.tipo === 'personal' ? sel.week : null,
       ninos: sel.tipo === 'vacaciones' ? sel.ninos : null,
-      grupoId: grupoRef?.id ?? null,
+      grupoId: grupoIdDenorm,
       esJefeGrupo: esPlanGrupal,
     }
+
+    const borradosPrevios: Record<string, any> = {}
+    const mapaSinPrevios: Record<string, any> = { ...entradasActuales }
+    for (const idPrev of idsPrevios) {
+      if (idPrev !== suscRef.id && entradasActuales[idPrev]) {
+        borradosPrevios[`suscripcionesActivas.${idPrev}`] = deleteField()
+        delete mapaSinPrevios[idPrev]
+      }
+    }
+    mapaSinPrevios[suscRef.id] = entradaSuscripcion
+
     tx.update(doc(db, 'usuarios', t.usuarioId), {
+      ...borradosPrevios,
       suscripcionActiva: entradaSuscripcion,
       [`suscripcionesActivas.${suscRef.id}`]: entradaSuscripcion,
       ...(alumnoVirtual && {
         accesoVirtual: calcularAccesoVirtual({
           ...alumnoVirtual,
-          suscripcionesActivas: { ...alumnoVirtual.suscripcionesActivas, [suscRef.id]: entradaSuscripcion },
+          suscripcionesActivas: mapaSinPrevios,
         }),
       }),
     })
@@ -520,9 +594,11 @@ export async function aprobarTransaccion(
     // 4. Crear movimiento de ingreso enriquecido con datos del alumno y contexto
     const movRef = doc(collection(db, 'movimientos'))
     const esPersonalizada = !!t.solicitudId || sel.tipo === 'personal'
-    const contextoAprobacion = esPersonalizada
-      ? `Aprobación de plan personalizado (${nombrePlan}) para ${nombreAlumno}`
-      : `Aprobación de suscripción (${nombrePlan}) para ${nombreAlumno}`
+    const contextoAprobacion = esRenovacionEfectiva
+      ? `Renovación de plan (${nombrePlan}) para ${nombreAlumno}`
+      : esPersonalizada
+        ? `Aprobación de plan personalizado (${nombrePlan}) para ${nombreAlumno}`
+        : `Aprobación de suscripción (${nombrePlan}) para ${nombreAlumno}`
 
     tx.set(movRef, {
       movimientoId: movRef.id,
@@ -532,8 +608,6 @@ export async function aprobarTransaccion(
       categoriaNombre: 'Planes',
       descripcion: `${nombrePlan} — ${nombreAlumno}`,
       contexto: contextoAprobacion,
-      // El dinero llegó cuando el alumno envió el comprobante, no cuando
-      // el admin aprobó. Transacciones viejas sin fecha_comprobante caen a "ahora".
       fecha: t.fecha_comprobante ?? now,
       origen: 'transaccion_aprobada',
       transaccionId,
@@ -546,20 +620,24 @@ export async function aprobarTransaccion(
       creadoEn: now,
     })
 
-    // 4b. Notificar al alumno — su plan ya está activo.
+    // 4b. Notificar al alumno — en renovaciones abre directo la celebración del faro.
+    const venceTexto = new Date(fechaVencimiento).toLocaleDateString('es-CO', {
+      day: '2-digit', month: 'long', year: 'numeric',
+    })
     const notifRef = doc(collection(db, 'notificaciones'))
     tx.set(notifRef, notifPayload({
       destinatarioId: t.usuarioId,
       tipo: 'plan_aprobado',
-      titulo: 'Tu plan fue aprobado',
-      mensaje: `${nombrePlan} ya está activo.`,
-      enlace: '/dashboard/planes',
+      titulo: esRenovacionEfectiva ? '¡Tu plan fue renovado!' : 'Tu plan fue aprobado',
+      mensaje: esRenovacionEfectiva
+        ? `${nombrePlan} quedó extendido hasta el ${venceTexto}. Todo tu horario y lugar siguen igual.`
+        : `${nombrePlan} ya está activo hasta el ${venceTexto}.`,
+      enlace: esRenovacionEfectiva ? `/dashboard/renovar?aprobado=1&susc=${suscRef.id}` : '/dashboard/planes',
       actorId: adminUid,
     }))
 
-    // 5. Plan Virtual: crear la rutina para que el profesor vea a su
-    // alumno de inmediato en /portal/virtual, sin sesiones todavía.
-    if (sel.tipo === 'virtual' && sel.profesorVirtualId) {
+    // 5. Plan Virtual: crear la rutina en la primera activación (en renovación conserva la suya).
+    if (sel.tipo === 'virtual' && sel.profesorVirtualId && !esRenovacionEfectiva) {
       const rutinaRef = doc(collection(db, 'rutinas_virtuales'))
       tx.set(rutinaRef, {
         rutinaId: rutinaRef.id,
@@ -586,9 +664,7 @@ export async function aprobarTransaccion(
   if (solicitudIdVinculada) {
     await activarClasesDeSolicitud(solicitudIdVinculada, suscripcionIdNueva, fechaVencimientoNueva)
   } else if (selAprobada?.tipo === 'personal') {
-    // Renovación de clase personalizada: si el alumno ya tenía una franja
-    // ACEPTADA, extender las clases generadas hasta la nueva fecha de
-    // vencimiento.
+    // Renovación de clase personalizada: extiende las mismas clases hasta la nueva fecha.
     await extenderClasesPersonalizadas(usuarioIdAprobado, fechaVencimientoNueva)
   }
 }

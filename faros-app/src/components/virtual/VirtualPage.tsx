@@ -41,7 +41,7 @@ function SinPlanVirtual({ estado }: { estado: EstadoAcceso }) {
           texto={vencido
             ? 'Renueva tu plan para volver a ver tu entrenamiento, registrar tiempos y entrar al ranking y al Aula Virtual.'
             : 'La Zona Virtual es para quienes entrenan a distancia con un entrenador: plan diario, ranking, biblioteca y chat. Elige el Plan Virtual para activarla.'}
-          accion={<BotonLink href="/dashboard/planes">{vencido ? 'Renovar plan' : 'Ver planes'}</BotonLink>}
+          accion={<BotonLink href={vencido ? '/dashboard/renovar' : '/dashboard/planes'}>{vencido ? 'Renovar plan' : 'Ver planes'}</BotonLink>}
         />
       </Card>
     </Reveal>

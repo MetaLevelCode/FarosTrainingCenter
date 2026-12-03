@@ -51,13 +51,34 @@ export async function POST(req: NextRequest) {
       .limit(1)
       .get()
 
-    if (solSnap.empty) {
-      return NextResponse.json({ ok: true, clasesCreadas: 0, mensaje: 'No hay solicitud previa aceptada' })
-    }
+    let solDoc = solSnap.docs[0] ?? null
+    let sol: Record<string, any> | null = solDoc ? solDoc.data() : null
 
-    const solDoc = solSnap.docs[0]
-    const sol = solDoc.data()
-    const solRef = solDoc.ref
+    // Fallback: si el plan personalizado se creó sin doc 'aceptada' en
+    // solicitudes_personalizadas, buscar horario congelado en su suscripción.
+    if (!sol) {
+      const suscSnap = await db.collection('suscripciones')
+        .where('usuarioId', '==', alumnoId)
+        .orderBy('creadoEn', 'desc')
+        .limit(3)
+        .get()
+      const conHorario = suscSnap.docs
+        .map((d) => d.data())
+        .find((s) => s.seleccion?.tipo === 'personal' && s.seleccion?.profesorId && Array.isArray(s.seleccion?.franjas) && s.seleccion.franjas.length > 0)
+      if (!conHorario) {
+        return NextResponse.json({ ok: true, clasesCreadas: 0, mensaje: 'No hay solicitud previa aceptada' })
+      }
+      const alumnoSnap = await db.collection('usuarios').doc(alumnoId).get()
+      const al = alumnoSnap.data()
+      sol = {
+        profesorId: conHorario.seleccion.profesorId,
+        franjas: conHorario.seleccion.franjas,
+        direccion: conHorario.seleccion.direccion ?? null,
+        personas: conHorario.seleccion.personas ?? 1,
+        grupoId: conHorario.grupoId ?? null,
+        nombreAlumno: al ? `${al.nombres ?? ''} ${al.apellidos ?? ''}`.trim() : 'Alumno',
+      }
+    }
 
     let estudiantesInscritos: string[] = [alumnoId]
     let cupoMaximo: number = sol.personas ?? 1
@@ -117,10 +138,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (nuevosIds.length > 0) {
-      batch.update(solRef, {
-        clasesGeneradas: [...(sol.clasesGeneradas ?? []), ...nuevosIds],
-        rangoGeneradoHasta: hastaTs,
-      })
+      if (solDoc) {
+        batch.update(solDoc.ref, {
+          clasesGeneradas: [...(sol.clasesGeneradas ?? []), ...nuevosIds],
+          rangoGeneradoHasta: hastaTs,
+        })
+      }
       await batch.commit()
     }
 

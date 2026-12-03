@@ -58,6 +58,17 @@ export async function POST(
       fecha_comprobante: null,
     })
 
+    // 1a. Si provenía de una solicitud personalizada con horario aceptado,
+    // desvincular transaccionId para que el alumno pueda volver a subir un
+    // comprobante válido sin quedar bloqueado ni repetir su horario.
+    if (tx.solicitudId) {
+      const solRef = db.collection('solicitudes_personalizadas').doc(tx.solicitudId as string)
+      const solSnap = await solRef.get()
+      if (solSnap.exists && solSnap.data()?.transaccionId === id) {
+        await solRef.update({ transaccionId: null })
+      }
+    }
+
     // 1b. Notificar al alumno, con el motivo.
     await db.collection('notificaciones').add(notifPayload({
       destinatarioId: tx.usuarioId,

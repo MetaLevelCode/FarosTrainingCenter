@@ -32,21 +32,67 @@ export async function POST(req: NextRequest) {
     const decoded = await getAdminAuth().verifyIdToken(token)
     const uid = decoded.uid
 
-    const body = await req.json() as { seleccion?: SeleccionPlan; renovarSuscripcionId?: string }
+    const body = await req.json() as {
+      seleccion?: SeleccionPlan
+      renovarSuscripcionId?: string
+      solicitudId?: string
+    }
     const renovarId = typeof body?.renovarSuscripcionId === 'string' ? body.renovarSuscripcionId : null
-    if (!renovarId && !body?.seleccion?.tipo) {
+    const solicitudIdBody = typeof body?.solicitudId === 'string' ? body.solicitudId : null
+    if (!renovarId && !solicitudIdBody && !body?.seleccion?.tipo) {
       return NextResponse.json({ error: 'Selección inválida' }, { status: 400 })
     }
 
     const db = getAdminDb()
 
-    // Renovación: la selección (plan, grupo, frecuencia, coach…) se toma de
-    // la suscripción previa guardada en el servidor, nunca del cliente — así
-    // el alumno no vuelve a pasar por el wizard y no puede alterar el plan
-    // renovado. El horario/dirección de los personalizados ya vive en su
-    // solicitud aceptada (aprobarTransaccion extiende esas mismas clases).
+    // Si ya tiene una transacción pendiente SIN comprobante, reutilizarla de
+    // forma idempotente para no bloquear al alumno si recargó o reintentó.
+    // Solo bloqueamos si ya subió comprobante y está en revisión de admin.
+    const pendienteSnap = await db.collection('transacciones')
+      .where('usuarioId', '==', uid)
+      .where('estado', '==', 'pendiente')
+      .limit(1)
+      .get()
+    if (!pendienteSnap.empty) {
+      const pendDoc = pendienteSnap.docs[0]
+      const pend = pendDoc.data()
+      if (pend.comprobante_url) {
+        return NextResponse.json({ error: 'Ya tienes un comprobante en revisión por administración' }, { status: 409 })
+      }
+      if (renovarId && pend.suscripcionRenovadaId === renovarId) {
+        return NextResponse.json({ transaccionId: pendDoc.id })
+      }
+      if (solicitudIdBody && pend.solicitudId === solicitudIdBody) {
+        return NextResponse.json({ transaccionId: pendDoc.id })
+      }
+    }
+
     let seleccion = body.seleccion as SeleccionPlan
     let renovacionDe: string | null = null
+    let solicitudVinculada: string | null = null
+
+    // Reintentar pago de una solicitud personalizada con horario ya aceptado
+    // cuya transacción previa fue rechazada (ej. comprobante ilegible).
+    if (solicitudIdBody) {
+      const solSnap = await db.collection('solicitudes_personalizadas').doc(solicitudIdBody).get()
+      const sol = solSnap.data()
+      if (!solSnap.exists || !sol || sol.alumnoId !== uid) {
+        return NextResponse.json({ error: 'Solicitud no encontrada' }, { status: 404 })
+      }
+      if (sol.estado !== 'horario_aceptado') {
+        return NextResponse.json({ error: 'Esta solicitud no está lista para pago' }, { status: 409 })
+      }
+      if (!sol.seleccion?.tipo) {
+        return NextResponse.json({ error: 'La solicitud no tiene selección de plan asociada' }, { status: 409 })
+      }
+      seleccion = sol.seleccion as SeleccionPlan
+      solicitudVinculada = solicitudIdBody
+    }
+
+    // Renovación directa: toma la selección exacta de la suscripción previa
+    // (plan, sede, grupo, frecuencia, horario y dirección) sin volver a pedir
+    // nada al alumno ni bloquear por ventana de 7 días (aprobarTransaccion
+    // suma los días sobre su vencimiento vigente).
     if (renovarId) {
       const suscSnap = await db.collection('suscripciones').doc(renovarId).get()
       const susc = suscSnap.data()
@@ -57,48 +103,35 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Este plan no se puede renovar automáticamente. Elige un plan nuevo.' }, { status: 409 })
       }
 
-      // Solo se renueva cuando está por vencer, vencido o sin sesiones: antes
-      // de eso el pago nuevo no suma al plan vigente y se perdería tiempo.
-      const ahoraMs = Date.now()
-      const vigente = susc.estado === 'activa'
-        && (susc.fecha_vencimiento ?? 0) > ahoraMs + 7 * 86_400_000
-        && (susc.seleccion?.tipo === 'virtual' || (susc.sesiones_restantes ?? 0) > 0)
-      if (vigente) {
-        return NextResponse.json({ error: 'Tu plan aún tiene días y sesiones disponibles. Podrás renovarlo cuando falten 7 días o menos.' }, { status: 409 })
-      }
-
       // Grupos compartidos: solo quien compró (jefe) renueva el grupo.
-      if (susc.grupoId) {
+      if (susc.grupoId && susc.seleccion.tipo === 'personal') {
         const grupoSnap = await db.collection('grupos_personalizados').doc(susc.grupoId).get()
         if (grupoSnap.exists && grupoSnap.data()?.jefeId !== uid) {
           return NextResponse.json({ error: 'Solo quien adquirió el plan puede renovarlo' }, { status: 403 })
         }
       }
 
-      // Personalizado: sin horario aceptado previo no hay clases que extender.
-      if (susc.seleccion.tipo === 'personal') {
+      let selRenovada: Record<string, any> = { ...susc.seleccion }
+      if (susc.seleccion.tipo === 'personal' && (!selRenovada.franjas || !selRenovada.profesorId)) {
         const solSnap = await db.collection('solicitudes_personalizadas')
           .where('alumnoId', '==', uid)
           .where('estado', '==', 'aceptada')
+          .orderBy('respondidoEn', 'desc')
           .limit(1)
           .get()
-        if (solSnap.empty) {
-          return NextResponse.json({ error: 'No encontramos un horario aceptado para renovar. Solicita tu horario de nuevo.' }, { status: 409 })
+        if (!solSnap.empty) {
+          const sol = solSnap.docs[0].data()
+          selRenovada = {
+            ...selRenovada,
+            profesorId: sol.profesorId ?? selRenovada.profesorId ?? null,
+            franjas: sol.franjas ?? selRenovada.franjas ?? [],
+            direccion: sol.direccion ?? selRenovada.direccion ?? '',
+          }
         }
       }
 
-      seleccion = susc.seleccion as SeleccionPlan
+      seleccion = selRenovada as SeleccionPlan
       renovacionDe = renovarId
-    }
-
-    // Evita duplicar el cobro: una sola transacción pendiente por alumno.
-    const pendienteSnap = await db.collection('transacciones')
-      .where('usuarioId', '==', uid)
-      .where('estado', '==', 'pendiente')
-      .limit(1)
-      .get()
-    if (renovacionDe && !pendienteSnap.empty) {
-      return NextResponse.json({ error: 'Ya tienes un pago pendiente de revisión' }, { status: 409 })
     }
 
     const userSnap = await db.collection('usuarios').doc(uid).get()
@@ -151,8 +184,15 @@ export async function POST(req: NextRequest) {
       comprobante_url: null,
       fecha_solicitud: now,
       creadoEn: now,
+      ...(solicitudVinculada ? { solicitudId: solicitudVinculada } : {}),
       ...(renovacionDe ? { renovacion: true, suscripcionRenovadaId: renovacionDe } : {}),
     })
+
+    if (solicitudVinculada) {
+      await db.collection('solicitudes_personalizadas').doc(solicitudVinculada).update({
+        transaccionId: ref.id,
+      })
+    }
 
     log.info({
       scope: 'transacciones', event: renovacionDe ? 'renovacion_creada' : 'creada', ip, uid,

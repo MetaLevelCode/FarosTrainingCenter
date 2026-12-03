@@ -49,18 +49,96 @@ export interface SuscripcionActiva {
 // combinacionId) — estos helpers evitan repetir Object.values(...) y los
 // criterios de comparación en cada pantalla/ruta que los consume.
 
-/** Todas las entradas activas/vencidas del usuario, más próximas a vencer primero. */
+/** Normaliza fechaVencimiento (ms, ISO o Timestamp de Firestore) a epoch ms. */
+export function vencimientoSuscripcionMs(raw: unknown): number {
+  if (raw == null) return 0
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  if (typeof raw === 'object') {
+    const r = raw as { seconds?: number; toMillis?: () => number }
+    if (typeof r.toMillis === 'function') return r.toMillis()
+    if (typeof r.seconds === 'number') return r.seconds * 1000
+  }
+  return 0
+}
+
+/**
+ * Una suscripción está realmente vigente solo si su estado guardado es 'activa',
+ * su fecha de vencimiento aún no pasó y (salvo Plan Virtual) le quedan sesiones.
+ */
+export function esSuscripcionVigente(
+  s: Pick<SuscripcionActiva, 'estado' | 'fechaVencimiento'> & Partial<Pick<SuscripcionActiva, 'sesionesRestantes' | 'tipo'>> | null | undefined,
+  ahora = Date.now(),
+): boolean {
+  if (!s || s.estado !== 'activa') return false
+  if (vencimientoSuscripcionMs(s.fechaVencimiento) <= ahora) return false
+  if (s.tipo && s.tipo !== 'virtual' && typeof s.sesionesRestantes === 'number' && s.sesionesRestantes <= 0) {
+    return false
+  }
+  return true
+}
+
+export function estadoEfectivoSuscripcion(
+  s: Pick<SuscripcionActiva, 'estado' | 'fechaVencimiento'> & Partial<Pick<SuscripcionActiva, 'sesionesRestantes' | 'tipo'>> | null | undefined,
+  ahora = Date.now(),
+): 'activa' | 'vencida' {
+  return esSuscripcionVigente(s, ahora) ? 'activa' : 'vencida'
+}
+
+/** Clave de modalidad para no mostrar duplicados cuando una renovación reemplaza el periodo previo. */
+export function claveModalidadActiva(
+  s: Pick<SuscripcionActiva, 'tipo' | 'personalId' | 'combinacionId' | 'grupoId' | 'planId' | 'nombrePlan'>,
+): string {
+  const fallback = s.planId || (!s.personalId && !s.combinacionId && !s.grupoId ? (s.nombrePlan ?? '') : '')
+  return [s.tipo ?? '', s.personalId ?? '', s.combinacionId ?? '', s.grupoId ?? '', fallback].join('|')
+}
+
+/** Ordena dando prioridad a planes vigentes (el más próximo a vencer primero) y luego vencidos recientes. */
+export function ordenarPlanesPrioridad(a: SuscripcionActiva, b: SuscripcionActiva): number {
+  if (a.estado !== b.estado) return a.estado === 'activa' ? -1 : 1
+  const va = vencimientoSuscripcionMs(a.fechaVencimiento)
+  const vb = vencimientoSuscripcionMs(b.fechaVencimiento)
+  return a.estado === 'activa' ? va - vb : vb - va
+}
+
+/**
+ * Todas las entradas del usuario con estado efectivo real (por fecha/sesiones)
+ * y sin duplicados de periodos viejos de la misma modalidad.
+ */
 export function listaSuscripciones(
   u: (Pick<Usuario, 'suscripcionesActivas'> & { suscripcionActiva?: SuscripcionActiva | null }) | null | undefined,
+  ahora = Date.now(),
 ): SuscripcionActiva[] {
   const activas = u?.suscripcionesActivas
-  if (activas && Object.keys(activas).length > 0) {
-    return Object.values(activas).sort((a, b) => b.fechaVencimiento - a.fechaVencimiento)
+  const crudas: SuscripcionActiva[] =
+    activas && Object.keys(activas).length > 0
+      ? Object.values(activas)
+      : u?.suscripcionActiva?.suscripcionId
+        ? [u.suscripcionActiva]
+        : []
+
+  if (crudas.length === 0) return []
+
+  const ordenadas = [...crudas]
+    .map((s) => ({
+      ...s,
+      fechaVencimiento: vencimientoSuscripcionMs(s.fechaVencimiento),
+      estado: estadoEfectivoSuscripcion(s, ahora),
+    }))
+    .sort((a, b) => b.fechaVencimiento - a.fechaVencimiento)
+
+  const vistos = new Set<string>()
+  const unicas: SuscripcionActiva[] = []
+  for (const s of ordenadas) {
+    const clave = claveModalidadActiva(s)
+    if (vistos.has(clave)) continue
+    vistos.add(clave)
+    unicas.push(s)
   }
-  if (u?.suscripcionActiva?.suscripcionId) {
-    return [u.suscripcionActiva]
-  }
-  return []
+  return unicas.sort(ordenarPlanesPrioridad)
 }
 
 /** La entrada tipo:'personal' que matchea combinacionId (NP vs AFP) — o la primera si no se especifica. */
@@ -86,7 +164,7 @@ export function tieneSubModalidad(
   criterio: { tipo: import('./planes').TipoPlan; personalId?: string | null; combinacionId?: string | null },
 ): boolean {
   return listaSuscripciones(u).some((s) =>
-    s.estado === 'activa' && s.fechaVencimiento > Date.now() && s.tipo === criterio.tipo
+    esSuscripcionVigente(s) && s.tipo === criterio.tipo
     && (criterio.tipo !== 'personal' || (s.personalId === criterio.personalId && s.combinacionId === criterio.combinacionId)))
 }
 

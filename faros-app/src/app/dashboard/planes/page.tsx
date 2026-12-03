@@ -337,7 +337,10 @@ export default function PlanesFlowPage() {
   // personalizada + actividad física) — por defecto se muestra el
   // resumen de todos, y este flag deja re-entrar al wizard para agregar
   // uno adicional sin perder de vista los que ya tiene.
-  const [agregandoOtro, setAgregandoOtro] = useState(false)
+  const [agregandoOtro, setAgregandoOtro] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return new URLSearchParams(window.location.search).get('nuevo') === '1'
+  })
 
   // Renovación en un clic: historial de suscripciones (para reutilizar la
   // selección del plan anterior) y estado del botón "Renovar".
@@ -491,10 +494,20 @@ export default function PlanesFlowPage() {
     [gruposEfectivos],
   )
 
+  const planesActivosEfecto = listaSuscripciones(user).filter((s) => s.estado === 'activa')
+  const suscIdPrimario = planesActivosEfecto[0]?.suscripcionId
+
   useEffect(() => {
     if (!user?.uid) { setCheckingPendiente(false); return }
-    getTransaccionesUsuario(user.uid)
-      .then((txs) => {
+    let cancelado = false
+    Promise.all([
+      getTransaccionesUsuario(user.uid).catch(() => []),
+      getSuscripcionesUsuario(user.uid).catch(() => [] as Suscripcion[]),
+    ])
+      .then(([txs, ss]) => {
+        if (cancelado) return
+        setTodasSuscripciones(ss)
+        if (suscIdPrimario) setSuscripcionDetalle(ss.find((x) => x.id === suscIdPrimario) ?? ss[0] ?? null)
         const pendiente = txs.find((t) => t.estado === 'pendiente')
         if (pendiente) {
           if (pendiente.comprobante_url) {
@@ -506,53 +519,79 @@ export default function PlanesFlowPage() {
           }
         }
       })
-      .catch(() => {})
-      .finally(() => setCheckingPendiente(false))
-  }, [user?.uid])
-
-  // Detalle de la suscripción activa que se titula (la que vence más
-  // pronto, ver más abajo) — necesario para conocer sesiones_compradas y
-  // fecha_compra, que suscripcionesActivas (denormalizado en usuario) no
-  // incluye.
-  const planesActivosEfecto = listaSuscripciones(user).filter((s) => s.estado === 'activa')
-  const suscIdPrimario = [...planesActivosEfecto].sort((a, b) => a.fechaVencimiento - b.fechaVencimiento)[0]?.suscripcionId
-  useEffect(() => {
-    if (!user?.uid) return
-    getSuscripcionesUsuario(user.uid)
-      .then((ss) => {
-        setTodasSuscripciones(ss)
-        if (suscIdPrimario) setSuscripcionDetalle(ss.find((x) => x.id === suscIdPrimario) ?? ss[0] ?? null)
+      .finally(() => {
+        if (!cancelado) setCheckingPendiente(false)
       })
-      .catch(() => {})
+    return () => { cancelado = true }
   }, [user?.uid, suscIdPrimario])
 
-  // Planes que el alumno puede renovar sin volver a armar nada: la última
-  // suscripción de cada sub-modalidad cuando ya venció, no le quedan
-  // sesiones o vence en ≤7 días (mismo umbral que valida el servidor).
-  // Se excluyen Vacaciones y Especiales: son programas puntuales, no mensuales.
+  // Planes que el alumno puede renovar directo en /dashboard/renovar sin
+  // volver a armar nada (sin bloqueo de 7 días: se extiende su vigencia).
   const renovables = useMemo(() => {
-    const ahora = Date.now()
     const vistos = new Set<string>()
     const entradas = listaSuscripciones(user)
     const lista: Suscripcion[] = []
     for (const s of todasSuscripciones) { // ya vienen de más nueva a más vieja
       const sel = s.seleccion
       if (!sel?.tipo || s.estado === 'cancelada') continue
-      if (sel.tipo === 'vacaciones' || sel.tipo === 'plantilla') continue
+      if (sel.tipo === 'vacaciones') continue
       const clave = [sel.tipo, sel.personalId ?? '', sel.combinacionId ?? '', sel.grupoId ?? '', sel.profesorVirtualId ?? ''].join('|')
       if (vistos.has(clave)) continue
-      vistos.add(clave) // solo la más reciente de cada plan: si ya la renovó, la vieja no aplica
-      // Miembros de un grupo compartido no renuevan: solo quien lo compró.
+      vistos.add(clave)
+      // Miembros invitados de un grupo compartido no renuevan: solo quien lo compró.
       const entrada = entradas.find((e) => e.suscripcionId === s.id)
-      if (s.grupoId && entrada && !entrada.esJefeGrupo) continue
-      const porVencer = s.fecha_vencimiento <= ahora + 7 * 86_400_000
-      // El Plan Virtual no se cuenta por sesiones (siempre tiene 0): solo pesa la fecha.
-      const conSesiones = sel.tipo === 'virtual' || s.sesiones_restantes > 0
-      if (s.estado === 'activa' && !porVencer && conSesiones) continue
+      if (s.grupoId && sel.tipo === 'personal' && entrada && entrada.esJefeGrupo === false) continue
       lista.push(s)
     }
     return lista
   }, [todasSuscripciones, user])
+
+  // Si su plan ya venció (no tiene plan vigente activo) pero sí tiene historial
+  // renovable y no pidió explícitamente armar un plan distinto (?nuevo=1),
+  // llevarlo directo a la experiencia dedicada de renovación (/dashboard/renovar).
+  const redirigirARenovar =
+    !loading &&
+    !checkingPendiente &&
+    !!user &&
+    planesActivosEfecto.length === 0 &&
+    !solicitado &&
+    !agregandoOtro &&
+    !txPendienteId &&
+    !txEnRevision &&
+    (!solicitudPersonal || solicitudPersonal.estado === 'aceptada' || solicitudPersonal.estado === 'cancelada' || solicitudPersonal.estado === 'rechazada') &&
+    renovables.length > 0
+
+  useEffect(() => {
+    if (redirigirARenovar) {
+      router.replace('/dashboard/renovar')
+    }
+  }, [redirigirARenovar, router])
+
+  // Si una solicitud personalizada con horario aceptado perdió su transacción
+  // pendiente (ej. comprobante rechazado), regenerar orden de pago pendiente.
+  useEffect(() => {
+    if (checkingPendiente || !user?.uid || !solicitudPersonal) return
+    if (solicitudPersonal.estado !== 'horario_aceptado') return
+    if (txPendienteId || txEnRevision || comprobanteUrl) return
+    let cancelado = false
+    ;(async () => {
+      try {
+        const { getAuth } = await import('firebase/auth')
+        const idToken = await getAuth().currentUser?.getIdToken()
+        if (!idToken || cancelado) return
+        const res = await fetch('/api/transacciones', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+          body: JSON.stringify({ solicitudId: solicitudPersonal.id }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!cancelado && res.ok && data.transaccionId) {
+          setTxPendienteId(data.transaccionId)
+        }
+      } catch {}
+    })()
+    return () => { cancelado = true }
+  }, [checkingPendiente, user?.uid, solicitudPersonal, txPendienteId, txEnRevision, comprobanteUrl])
 
   const tiposDinamicos = useMemo(() => {
     const t = [...TIPOS]
@@ -935,15 +974,12 @@ export default function PlanesFlowPage() {
                   {p.disponible ? fmtCOP(p.total) : 'Por confirmar'}
                 </span>
               </div>
-              <Button
-                fullWidth size="lg" className="mt-5"
-                onClick={() => renovar(s)}
-                loading={renovandoId === s.id}
-                disabled={renovandoId !== null}
-              >
-                <span className="material-symbols-outlined text-[18px]">autorenew</span>
-                Renovar mismo plan
-              </Button>
+              <Link href={`/dashboard/renovar?susc=${s.id}`} className="block mt-5">
+                <Button fullWidth size="lg">
+                  <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                  Renovar mismo plan
+                </Button>
+              </Link>
             </Card>
           )
         })}
@@ -1152,7 +1188,7 @@ export default function PlanesFlowPage() {
     }
   }
 
-  if (loading || checkingPendiente) {
+  if (loading || checkingPendiente || redirigirARenovar) {
     return (
       <div className="min-h-dvh flex items-center justify-center" style={{ background: '#050505' }}>
         <Spinner size="lg" />
@@ -1384,22 +1420,9 @@ export default function PlanesFlowPage() {
                 <div className="flex-1 min-w-0">
                   <p className="font-display font-black text-white text-sm">Tu plan vence pronto</p>
                   <p className="text-xs text-[var(--color-on-surface-variant)]/60 mt-0.5">
-                    {renovables.length > 0
-                      ? 'Renuévalo abajo con un clic: mantiene tu mismo plan, horario y dirección.'
-                      : 'Contacta a administración para renovarlo antes de que caduque.'}
+                    Extiéndelo abajo con un clic: mantiene tu mismo plan, horario y lugar sin perder tus días actuales.
                   </p>
                 </div>
-              </motion.div>
-            )}
-
-            {/* ── Renovación en un clic ── */}
-            {renovables.length > 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.5, delay: 0.3, ease: EASE }}
-              >
-                {tarjetasRenovar()}
               </motion.div>
             )}
 
@@ -1410,14 +1433,22 @@ export default function PlanesFlowPage() {
               transition={{ duration: 0.5, delay: 0.35, ease: EASE }}
               className="space-y-3"
             >
+              {(suscActiva.esJefeGrupo !== false || !suscActiva.grupoId || suscActiva.tipo !== 'personal') && (
+                <Link href={`/dashboard/renovar?susc=${suscActiva.suscripcionId}`} className="block">
+                  <Button size="lg" fullWidth>
+                    <span className="material-symbols-outlined text-[18px]">autorenew</span>
+                    Renovar y extender mi plan
+                  </Button>
+                </Link>
+              )}
               <Button
                 variant="outline" size="lg" fullWidth
                 onClick={() => { setSel(SELECCION_INICIAL); setAccionGrupo(null); setStepIdx(0); setAgregandoOtro(true) }}
               >
                 <span className="material-symbols-outlined text-[18px]">add</span>
-                Agregar otro plan
+                Adquirir otro plan adicional
               </Button>
-              <Link href="/dashboard">
+              <Link href="/dashboard" className="block">
                 <Button variant="ghost" size="lg" fullWidth>
                   <span className="material-symbols-outlined text-[18px]">arrow_back</span>
                   Volver al dashboard
@@ -1565,7 +1596,7 @@ export default function PlanesFlowPage() {
   if (solicitudPersonal && solicitudPersonal.estado === 'horario_aceptado' && !comprobanteUrl && !txEnRevision) {
     const profObj = profesoresPersonal.find((p) => p.uid === solicitudPersonal.profesorId)
     const nombreProfesor = profObj?.nombre ?? 'Tu profesor'
-    const txIdEfectiva = solicitudPersonal.transaccionId || txPendienteId || ''
+      const txIdEfectiva = txPendienteId || ''
 
     return (
       <div className="relative min-h-dvh flex flex-col">
