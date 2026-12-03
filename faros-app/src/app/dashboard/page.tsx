@@ -562,6 +562,7 @@ export default function DashboardPage() {
               nombrePlan={susc?.nombrePlan}
               proximoPago={vencimiento}
               diasSemana={diasSemana}
+              conComprobante={!txPendiente || !!txPendiente.comprobante_url}
             />
           </Reveal>
         )}

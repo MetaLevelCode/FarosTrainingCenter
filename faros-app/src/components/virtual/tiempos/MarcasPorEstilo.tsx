@@ -139,11 +139,13 @@ export function HistorialPrueba({ prueba, tiempos, onCambiarPublico, onEliminar 
                       </>
                     )}
                   </p>
+                  {mejor?.id === t.id && (
+                    <div className="mt-1.5"><Badge variant="primary"><Icono nombre="military_tech" className="text-[14px]" />Mejor marca</Badge></div>
+                  )}
                 </div>
               </div>
 
               <div className="flex-1 min-w-0 flex flex-wrap items-center gap-2">
-                {mejor?.id === t.id && <Badge variant="primary"><Icono nombre="military_tech" className="text-[14px]" />Mejor marca</Badge>}
                 {t.nota && <span className="text-[12px] text-[var(--color-on-surface-variant)] break-words">{t.nota}</span>}
               </div>
 

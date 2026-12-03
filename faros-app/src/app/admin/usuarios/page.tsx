@@ -837,7 +837,12 @@ export default function UsuariosPage() {
                                     <input
                                       type="date"
                                       value={editFecha}
-                                      onChange={(e) => setEditFecha(e.target.value)}
+                                      onChange={(e) => {
+                                        const v = e.target.value
+                                        setEditFecha(v)
+                                        // Reactivar con una fecha futura no debe exigir cambiar el estado a mano.
+                                        if (v) setEditEstado(isoAFechaVencimientoColombia(v) > Date.now() ? 'activa' : 'vencida')
+                                      }}
                                       className="w-full bg-white/10 border border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:border-[var(--color-primary-fixed)] focus:outline-none transition-colors"
                                     />
 

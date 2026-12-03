@@ -180,7 +180,7 @@ export function AppShell({ title, children, hideFab = false }: { title: string; 
                 >
                   Salir
                 </button>
-                <Link href={user.rol === 'profesor' ? '/portal/perfil' : user.rol === 'estudiante' ? '/dashboard/perfil' : '#'}>
+                <Link href={user.rol === 'profesor' ? '/portal/perfil' : user.rol === 'estudiante' ? '/dashboard/perfil' : '#'} aria-label="Mi perfil" className="min-w-[44px] min-h-[44px] flex items-center justify-center">
                   <div className="relative w-9 h-9 rounded-full overflow-hidden bg-[rgba(230,255,0,0.1)] border border-[rgba(230,255,0,0.25)] flex items-center justify-center hover:scale-105 transition-transform duration-200">
                     {user.foto_perfil ? (
                       // eslint-disable-next-line @next/next/no-img-element

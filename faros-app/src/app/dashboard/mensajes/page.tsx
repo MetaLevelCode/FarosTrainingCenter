@@ -85,7 +85,7 @@ export default function MensajesPage() {
   }
 
   return (
-    <GuardedShell authorized={authorized} loading={loading} title="Mensajes">
+    <GuardedShell authorized={authorized} loading={loading} title="Mensajes" hideFab>
       <div className="space-y-6">
         <Reveal>
           <div>

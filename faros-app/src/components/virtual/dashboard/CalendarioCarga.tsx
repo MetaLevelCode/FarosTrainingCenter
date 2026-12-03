@@ -170,7 +170,7 @@ export function CalendarioCarga({ meses, mapa, hoy, seleccion, onSeleccionar, re
                 return (
                   <div
                     key={iso}
-                    className={`cal-dia aspect-square ${elegida ? 'z-10' : ''}`}
+                    className={`cal-dia aspect-square [@media(pointer:coarse)]:aspect-auto [@media(pointer:coarse)]:h-11 ${elegida ? 'z-10' : ''}`}
                     data-ancla={ancla}
                     style={{
                       '--fondo': info ? info.fondo : 'transparent',

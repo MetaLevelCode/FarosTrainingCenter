@@ -34,7 +34,9 @@ export function parseTiempo(texto: string): number | null {
   const [horas, minutos] = partes.length === 3
     ? [Number(partes[0]), Number(partes[1])]
     : [0, partes.length === 2 ? Number(partes[0]) : 0]
-  if (minutos >= 60) return null
+  // Con horas, los minutos van de 0 a 59; sin horas se aceptan hasta 99
+  // ("99:00.00") y el rango por prueba decide si es demasiado lento.
+  if (partes.length === 3 && minutos >= 60) return null
 
   const cs = Math.round(segundos * 100) + (minutos * 60 + horas * 3600) * 100
   return cs > 0 ? cs : null

@@ -322,6 +322,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // ── Sign out ─────────────────────────────────────────────
   const signOut = useCallback(async () => {
+    // Salida voluntaria: el guard manda a /login sin ?next= (si no, quien entre
+    // después caería en la última pantalla de la persona anterior).
+    try { sessionStorage.setItem('faros-salida', '1') } catch {}
     if (MOCK_MODE) {
       setUser(null)
       try { localStorage.removeItem('faros-mock-user') } catch {}

@@ -25,8 +25,10 @@ function estadoDia(fase: Fase): { label: string; cls: string } {
 
 export function Semanario({
   fase, cupos, nombrePlan, recurrente = false, proximoPago,
-  diasSemana = [],
+  diasSemana = [], conComprobante = true,
 }: {
+  /** En fase 'pendiente': false si la solicitud aún no tiene comprobante. */
+  conComprobante?: boolean
   fase: Fase
   /** Sesiones que le quedan por reservar (viene de la suscripción). */
   cupos: number
@@ -141,6 +143,7 @@ export function Semanario({
           hayPlan={hayPlan}
           proximoPago={proximoPago}
           recurrente={recurrente}
+          conComprobante={conComprobante}
         />
       </div>
     </section>
@@ -149,8 +152,9 @@ export function Semanario({
 
 // ── Banner según la fase del plan ──
 function BannerFase({
-  fase, hayPlan, proximoPago, recurrente,
+  fase, hayPlan, proximoPago, recurrente, conComprobante = true,
 }: {
+  conComprobante?: boolean
   fase: Fase
   hayPlan: boolean
   proximoPago?: string
@@ -165,8 +169,9 @@ function BannerFase({
             Solicitud en revisión
           </h3>
           <p className="text-sm text-[var(--color-on-surface-variant)]/70">
-            Ya recibimos tu solicitud y tu comprobante de pago. El equipo administrativo lo está
-            revisando — te avisaremos apenas quede activo tu plan.
+            {conComprobante
+              ? 'Ya recibimos tu solicitud y tu comprobante de pago. El equipo administrativo lo está revisando — te avisaremos apenas quede activo tu plan.'
+              : 'Ya recibimos tu solicitud. Sube el comprobante de pago para que el equipo administrativo pueda revisarlo y activar tu plan.'}
           </p>
         </div>
       </div>

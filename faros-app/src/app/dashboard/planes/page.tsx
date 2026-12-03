@@ -546,7 +546,9 @@ export default function PlanesFlowPage() {
       const entrada = entradas.find((e) => e.suscripcionId === s.id)
       if (s.grupoId && entrada && !entrada.esJefeGrupo) continue
       const porVencer = s.fecha_vencimiento <= ahora + 7 * 86_400_000
-      if (s.estado === 'activa' && !porVencer && s.sesiones_restantes > 0) continue
+      // El Plan Virtual no se cuenta por sesiones (siempre tiene 0): solo pesa la fecha.
+      const conSesiones = sel.tipo === 'virtual' || s.sesiones_restantes > 0
+      if (s.estado === 'activa' && !porVencer && conSesiones) continue
       lista.push(s)
     }
     return lista
@@ -888,7 +890,7 @@ export default function PlanesFlowPage() {
           const r = resumenPlan(sel)
           const p = calcularPrecio(sel, tarifasEfectivas)
           const venceDate = parseVencimiento(s.fecha_vencimiento)
-          const vencido = s.estado !== 'activa' || s.fecha_vencimiento <= Date.now() || s.sesiones_restantes <= 0
+          const vencido = s.estado !== 'activa' || s.fecha_vencimiento <= Date.now() || (sel.tipo !== 'virtual' && s.sesiones_restantes <= 0)
           const horario = sel.tipo === 'personal' && solicitudPersonal?.estado === 'aceptada' ? solicitudPersonal : null
           return (
             <Card key={s.id} padding="lg">

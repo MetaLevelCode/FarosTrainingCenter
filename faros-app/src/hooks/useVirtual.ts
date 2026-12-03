@@ -42,6 +42,11 @@ export function useEntrenamientos(alumnoId: string | undefined, desde: string, h
     if (!alumnoId) return
     const previo = mapaRef.current.get(fecha)
     if (!previo) return
+    // Offline, Firestore encola la escritura y la promesa no falla: se veía
+    // "Realizado" sin estar guardado. Mejor avisar y no marcar.
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('Sin conexión')
+    }
     const aplicar = (e: typeof previo) => setMapa((m) => new Map(m).set(fecha, e))
 
     aplicar({ ...previo, completado, completadoEn: completado ? Date.now() : null })

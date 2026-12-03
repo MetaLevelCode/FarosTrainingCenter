@@ -136,7 +136,7 @@ function Panel() {
               type="button"
               onClick={() => setInicio(sumarMeses(inicio, -1))}
               aria-label="Mes anterior"
-              className="w-10 h-10 rounded-full border border-white/15 bg-white/[0.04] flex items-center justify-center text-white/70 hover:text-white hover:border-white/30 active:scale-[0.94] transition-[color,border-color,transform]"
+              className="w-11 h-11 rounded-full border border-white/15 bg-white/[0.04] flex items-center justify-center text-white/70 hover:text-white hover:border-white/30 active:scale-[0.94] transition-[color,border-color,transform]"
             >
               <Icono nombre="chevron_left" className="text-[22px]" />
             </button>
@@ -145,7 +145,7 @@ function Panel() {
               type="button"
               onClick={() => setInicio(sumarMeses(inicio, 1))}
               aria-label="Mes siguiente"
-              className="w-10 h-10 rounded-full border border-white/15 bg-white/[0.04] flex items-center justify-center text-white/70 hover:text-white hover:border-white/30 active:scale-[0.94] transition-[color,border-color,transform]"
+              className="w-11 h-11 rounded-full border border-white/15 bg-white/[0.04] flex items-center justify-center text-white/70 hover:text-white hover:border-white/30 active:scale-[0.94] transition-[color,border-color,transform]"
             >
               <Icono nombre="chevron_right" className="text-[22px]" />
             </button>

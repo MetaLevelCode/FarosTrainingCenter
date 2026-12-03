@@ -26,7 +26,12 @@ export function useRoleGuard(allowed: UserRole[]) {
   useEffect(() => {
     if (loading) return
     if (!user) {
-      router.replace('/login')
+      // ?next= para volver aquí tras entrar (login solo acepta rutas internas).
+      // Tras pulsar "Salir" no: ver signOut() en AuthContext.
+      let salio = false
+      try { salio = sessionStorage.getItem('faros-salida') === '1'; sessionStorage.removeItem('faros-salida') } catch {}
+      const aqui = window.location.pathname + window.location.search
+      router.replace(!salio && aqui && aqui !== '/' ? `/login?next=${encodeURIComponent(aqui)}` : '/login')
     } else if (!allowedKey.split(',').includes(user.rol)) {
       router.replace(ROLE_HOME[user.rol])
     }

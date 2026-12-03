@@ -65,7 +65,7 @@ export default function MensajesStaffPage() {
   }
 
   return (
-    <GuardedShell authorized={authorized} loading={loading} title="Zona Virtual">
+    <GuardedShell authorized={authorized} loading={loading} title="Zona Virtual" hideFab>
       <div className="space-y-6">
         <Reveal>
           <EncabezadoPagina eyebrow="Zona Virtual" titulo="Mensajes" />

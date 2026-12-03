@@ -16,5 +16,8 @@ export function urlSegura(url: string | null | undefined): string | null {
   }
 }
 
-/** Para validar lo que escribe el staff en un formulario antes de guardar. */
-export const esUrlValida = (url: string) => urlSegura(url) !== null
+/**
+ * Para validar lo que escribe el staff antes de guardar: solo https://.
+ * (urlSegura sigue aceptando http:// para mostrar datos viejos.)
+ */
+export const esUrlValida = (url: string) => urlSegura(url)?.startsWith('https://') ?? false

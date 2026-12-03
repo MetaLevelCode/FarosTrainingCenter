@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
       const ahoraMs = Date.now()
       const vigente = susc.estado === 'activa'
         && (susc.fecha_vencimiento ?? 0) > ahoraMs + 7 * 86_400_000
-        && (susc.sesiones_restantes ?? 0) > 0
+        && (susc.seleccion?.tipo === 'virtual' || (susc.sesiones_restantes ?? 0) > 0)
       if (vigente) {
         return NextResponse.json({ error: 'Tu plan aún tiene días y sesiones disponibles. Podrás renovarlo cuando falten 7 días o menos.' }, { status: 409 })
       }

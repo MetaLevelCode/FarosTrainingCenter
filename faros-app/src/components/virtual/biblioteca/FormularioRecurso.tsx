@@ -35,7 +35,7 @@ export function FormularioRecurso({ inicial, onGuardar, onCancelar }: {
     if (!titulo.trim()) return setError('Ponle un título al recurso.')
     if (titulo.trim().length > 120) return setError('El título no puede pasar de 120 caracteres.')
     if (descripcion.trim().length > 1000) return setError('La descripción no puede pasar de 1000 caracteres.')
-    if (tipo === 'enlace' && !esUrlValida(url)) return setError('El enlace debe ser una dirección completa que empiece por https:// (o http://).')
+    if (tipo === 'enlace' && !esUrlValida(url)) return setError('El enlace debe ser una dirección completa que empiece por https://.')
 
     setError(null)
     setGuardando(true)

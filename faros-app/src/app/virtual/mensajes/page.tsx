@@ -23,7 +23,7 @@ import type { ProfesorAutenticado } from '@/lib/types'
 
 export default function MensajesVirtualPage() {
   return (
-    <VirtualPage title="Mensajes">
+    <VirtualPage title="Mensajes" hideFab>
       <Mensajes />
     </VirtualPage>
   )

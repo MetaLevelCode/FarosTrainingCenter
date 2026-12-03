@@ -67,7 +67,7 @@ export function EditorEntrenamiento({ alumno, fecha, existente, onGuardar, onEli
     if (dur === undefined) return setError('La duración debe ser un número entero de minutos, entre 1 y 600.')
     const dist = entero(distancia, 0, 100000)
     if (dist === undefined) return setError('La distancia debe ser un número entero de metros.')
-    if (enlace.trim() && !esUrlValida(enlace)) return setError('El enlace debe empezar por https:// (o http://).')
+    if (enlace.trim() && !esUrlValida(enlace)) return setError('El enlace debe empezar por https://.')
     const mas = repetir ? Number(semanas) : 0
     if (repetir && (!Number.isInteger(mas) || mas < 1 || mas > 12)) return setError('Repetir: entre 1 y 12 semanas más.')
 
